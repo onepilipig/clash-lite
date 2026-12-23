@@ -1,0 +1,714 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clash Lite · 界面风格探索</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: "Microsoft YaHei", "Segoe UI", "PingFang SC", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    color: #1b2334;
+  }
+
+  /* ================= themes ================= */
+  [data-theme="a"] {
+    --bg: #f4f6fb; --side: #ffffff; --surface: #ffffff; --surface-2: #f3f5fa; --border: #e6eaf2;
+    --text: #1b2334; --text-2: #68728a; --text-3: #9aa3b8;
+    --accent: #5b6cf0; --accent-2: #8a63f4; --accent-soft: #eef0ff; --accent-ghost: rgba(91,108,240,.16);
+    --ok: #16a34a; --ok-soft: #e7f6ec; --warn: #d97706; --warn-soft: #fdf1df; --bad: #dc2626; --bad-soft: #fdeaea;
+    --shadow: 0 10px 30px rgba(50,66,120,.08); --shadow-sm: 0 2px 8px rgba(50,66,120,.06);
+    --page: #e3e7f0;
+  }
+  [data-theme="b"] {
+    --bg: #0d1017; --side: #12161f; --surface: #161b27; --surface-2: #1b2130; --border: #252d3f;
+    --text: #e8edf7; --text-2: #8b96ad; --text-3: #5d6880;
+    --accent: #2dd4bf; --accent-2: #818cf8; --accent-soft: rgba(45,212,191,.12); --accent-ghost: rgba(45,212,191,.22);
+    --ok: #34d399; --ok-soft: rgba(52,211,153,.14); --warn: #fbbf24; --warn-soft: rgba(251,191,36,.14); --bad: #f87171; --bad-soft: rgba(248,113,113,.14);
+    --shadow: 0 14px 34px rgba(0,0,0,.45); --shadow-sm: 0 2px 10px rgba(0,0,0,.3);
+    --page: #070a0f;
+  }
+  [data-theme="c"] {
+    --bg: #f3efe6; --side: #fbf9f4; --surface: #fdfbf6; --surface-2: #f3eee2; --border: #e5decb;
+    --text: #2b2e27; --text-2: #797c6e; --text-3: #a8a895;
+    --accent: #0f766e; --accent-2: #c98a2b; --accent-soft: #e2f0ec; --accent-ghost: rgba(15,118,110,.16);
+    --ok: #15803d; --ok-soft: #e5f3e7; --warn: #b45309; --warn-soft: #f8ecdb; --bad: #b91c1c; --bad-soft: #f9e5e2;
+    --shadow: 0 10px 28px rgba(90,76,42,.10); --shadow-sm: 0 2px 8px rgba(90,76,42,.07);
+    --page: #e2dccd;
+  }
+
+  /* ================= shared bits ================= */
+  .mut { color: var(--text-3); }
+  .mut2 { color: var(--text-2); }
+  .pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap; }
+  .pill-accent { background: var(--accent-soft); color: var(--accent); }
+  .pill-ok { background: var(--ok-soft); color: var(--ok); }
+  .pill-warn { background: var(--warn-soft); color: var(--warn); }
+  .pill-bad { background: var(--bad-soft); color: var(--bad); }
+  .pill-ghost { background: var(--surface-2); color: var(--text-2); }
+  .tag { display: inline-flex; align-items: center; justify-content: center; min-width: 26px; height: 19px; padding: 0 5px; border-radius: 6px; background: var(--surface-2); border: 1px solid var(--border); color: var(--text-2); font-size: 10px; font-weight: 800; letter-spacing: .3px; flex: none; }
+  .lat { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 7px; font-size: 11px; font-weight: 800; white-space: nowrap; }
+  .lat::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+  .lat.ok { background: var(--ok-soft); color: var(--ok); }
+  .lat.warn { background: var(--warn-soft); color: var(--warn); }
+  .lat.bad { background: var(--bad-soft); color: var(--bad); }
+  .lat.none { background: var(--surface-2); color: var(--text-3); }
+  .switch { position: relative; width: 38px; height: 22px; border-radius: 999px; background: var(--border); flex: none; display: inline-block; }
+  .switch i { position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.25); }
+  .switch.on { background: var(--accent); }
+  .switch.on i { left: auto; right: 2px; }
+  .seg { display: inline-flex; background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 3px; gap: 2px; }
+  .seg span { padding: 5px 15px; border-radius: 7px; font-size: 12.5px; color: var(--text-2); white-space: nowrap; cursor: pointer; }
+  .seg span.on { background: var(--surface); color: var(--accent); font-weight: 800; box-shadow: var(--shadow-sm); }
+  .btn { display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 12.5px; font-weight: 600; white-space: nowrap; cursor: pointer; font-family: inherit; }
+  .btn svg { width: 14px; height: 14px; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; box-shadow: 0 4px 12px var(--accent-ghost); }
+  [data-theme="b"] .btn.primary { color: #07211d; }
+  .btn.danger { border-color: transparent; background: var(--bad-soft); color: var(--bad); }
+  .btn.ghost { border-color: transparent; background: transparent; color: var(--accent); padding-left: 4px; padding-right: 4px; }
+
+  /* ================= desktop app ================= */
+  .app { width: 1280px; height: 780px; display: flex; background: var(--bg); color: var(--text); border-radius: 16px; overflow: hidden; font-size: 13px; line-height: 1.45; }
+  .side { width: 206px; flex: none; background: var(--side); border-right: 1px solid var(--border); padding: 18px 12px 14px; display: flex; flex-direction: column; }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 2px 6px 16px; }
+  .logo { width: 34px; height: 34px; border-radius: 10px; background: linear-gradient(135deg, var(--accent), var(--accent-2)); display: flex; align-items: center; justify-content: center; color: #fff; box-shadow: 0 6px 14px var(--accent-ghost); flex: none; }
+  .logo svg { width: 19px; height: 19px; }
+  .brand b { font-size: 15px; letter-spacing: .2px; display: block; line-height: 1.2; }
+  .brand small { font-size: 10.5px; color: var(--text-3); display: block; margin-top: 2px; }
+  .nav { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+  .nav-item { display: flex; align-items: center; gap: 10px; padding: 9px 11px; border-radius: 10px; color: var(--text-2); font-size: 13px; }
+  .nav-item svg { width: 17px; height: 17px; flex: none; }
+  .nav-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 800; }
+  .side-foot { margin-top: auto; border: 1px solid var(--border); border-radius: 12px; padding: 10px 11px; background: var(--surface); }
+  .side-foot .row { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 800; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); flex: none; }
+  .side-foot small { display: block; margin-top: 4px; color: var(--text-3); font-size: 10.5px; line-height: 1.5; }
+  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .tbar { height: 46px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 14px 0 22px; }
+  .tbar .tt { font-size: 15px; font-weight: 800; }
+  .tbar .tt small { font-weight: 400; color: var(--text-3); font-size: 12px; margin-left: 8px; }
+  .wctl { display: flex; gap: 2px; }
+  .wctl span { width: 30px; height: 26px; display: flex; align-items: center; justify-content: center; border-radius: 7px; color: var(--text-3); }
+  .wctl svg { width: 12px; height: 12px; }
+  .content { flex: 1; min-height: 0; padding: 6px 22px 20px; display: flex; flex-direction: column; gap: 16px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; box-shadow: var(--shadow-sm); padding: 16px 18px; }
+  .card-h { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+  .card-h h3 { margin: 0; font-size: 12.5px; color: var(--text-2); font-weight: 700; letter-spacing: .2px; }
+
+  /* overview */
+  .hero { display: flex; align-items: center; justify-content: space-between; padding: 18px 22px; background: linear-gradient(115deg, var(--accent-soft), var(--surface) 58%); flex: none; }
+  .hero-l { display: flex; align-items: center; gap: 16px; }
+  .bigswitch { position: relative; width: 48px; height: 29px; border-radius: 999px; background: var(--accent); flex: none; box-shadow: 0 6px 14px var(--accent-ghost); }
+  .bigswitch i { position: absolute; top: 3px; right: 3px; width: 23px; height: 23px; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.28); }
+  .hero-t { font-size: 18px; font-weight: 800; letter-spacing: .2px; }
+  .hero-s { font-size: 12.5px; color: var(--text-2); margin-top: 3px; }
+  .grid2 { display: grid; grid-template-columns: 5fr 7fr; gap: 16px; flex: 1; min-height: 0; }
+  .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; flex: none; }
+  .cur-node { display: flex; flex-direction: column; min-height: 0; }
+  .cn-name { display: flex; align-items: center; gap: 8px; font-size: 19px; font-weight: 800; letter-spacing: -.2px; margin-top: 4px; white-space: nowrap; overflow: hidden; }
+  .cn-meta { display: flex; align-items: center; gap: 9px; margin-top: 9px; font-size: 12px; }
+  .cn-list { margin-top: 14px; border-top: 1px dashed var(--border); padding-top: 10px; display: flex; flex-direction: column; gap: 7px; }
+  .cn-row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; padding: 6px 9px; border-radius: 9px; background: var(--surface-2); }
+  .cn-row .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+  .cn-foot { margin-top: auto; padding-top: 12px; display: flex; justify-content: space-between; align-items: center; }
+  .traffic { display: flex; flex-direction: column; min-height: 0; }
+  .tr-rates { display: flex; gap: 26px; align-items: baseline; margin-top: 2px; }
+  .tr-rates .r { display: flex; align-items: baseline; gap: 5px; }
+  .tr-rates .arrow { font-size: 15px; font-weight: 800; }
+  .tr-rates .arrow.dn { color: var(--accent); }
+  .tr-rates .arrow.up { color: var(--accent-2); }
+  .tr-rates b { font-size: 24px; font-weight: 800; letter-spacing: -.4px; }
+  .tr-rates small { font-size: 11.5px; color: var(--text-3); font-weight: 600; }
+  .tr-legend { margin-left: auto; display: flex; gap: 12px; font-size: 11.5px; color: var(--text-2); }
+  .tr-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 3px; margin-right: 5px; }
+  .chart { flex: 1; min-height: 0; margin-top: 8px; }
+  .chart svg { width: 100%; height: 100%; display: block; }
+  .tr-totals { display: flex; gap: 18px; font-size: 11.5px; color: var(--text-2); margin-top: 8px; }
+  .tr-totals b { color: var(--text); font-weight: 700; }
+  .stat { display: flex; align-items: center; gap: 12px; padding: 14px 16px; }
+  .stat-ic { width: 38px; height: 38px; border-radius: 11px; background: var(--accent-soft); color: var(--accent); display: flex; align-items: center; justify-content: center; flex: none; }
+  .stat-ic svg { width: 19px; height: 19px; }
+  .stat .lb { font-size: 11.5px; color: var(--text-2); font-weight: 600; }
+  .stat .vl { font-size: 19px; font-weight: 800; line-height: 1.25; letter-spacing: -.2px; }
+  .stat .sb { font-size: 10.5px; color: var(--text-3); margin-top: 1px; white-space: nowrap; }
+  .stat .switch { margin-left: auto; }
+
+  /* command bar (nodes/conns/rules) */
+  .cmd { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: none; }
+  .cmd-l { display: flex; align-items: center; gap: 10px; }
+  .cmd-l h3 { margin: 0; font-size: 15px; font-weight: 800; }
+  .cmd-r { display: flex; align-items: center; gap: 10px; }
+  .chips { display: flex; gap: 8px; }
+  .chip { display: inline-flex; align-items: center; gap: 7px; padding: 7px 13px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); color: var(--text-2); font-size: 12.5px; font-weight: 700; white-space: nowrap; }
+  .chip small { font-weight: 500; color: var(--text-3); font-size: 11px; }
+  .chip.on { background: var(--accent-soft); border-color: transparent; color: var(--accent); }
+  .chip.on small { color: var(--accent); opacity: .75; }
+  .search { display: flex; align-items: center; gap: 7px; width: 220px; padding: 7px 11px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); color: var(--text-3); font-size: 12.5px; }
+  .search svg { width: 14px; height: 14px; flex: none; }
+
+  /* nodes */
+  .nodes-grid { display: grid; grid-template-columns: repeat(3, 1fr); grid-auto-rows: 76px; gap: 12px; align-content: start; flex: 1; min-height: 0; }
+  .ncard { background: var(--surface); border: 1px solid var(--border); border-radius: 13px; padding: 12px 14px; display: flex; flex-direction: column; justify-content: space-between; box-shadow: var(--shadow-sm); position: relative; }
+  .nc-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .nc-top .nm { font-size: 13px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  .nc-bot { display: flex; align-items: center; gap: 8px; }
+  .nc-bot .tp { font-size: 11px; color: var(--text-3); font-weight: 600; margin-left: auto; }
+  .ncard.sel { border-color: var(--accent); background: linear-gradient(135deg, var(--accent-soft), var(--surface) 62%); box-shadow: 0 0 0 3px var(--accent-ghost); }
+  .ncard.sel .ck { width: 18px; height: 18px; border-radius: 50%; background: var(--accent); color: #fff; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+  [data-theme="b"] .ncard.sel .ck { color: #07211d; }
+  .ncard.sel .ck svg { width: 11px; height: 11px; }
+  .footnote { font-size: 11.5px; color: var(--text-3); display: flex; justify-content: space-between; flex: none; }
+
+  /* table */
+  .table-card { padding: 6px 6px 8px; flex: 1; min-height: 0; overflow: hidden; }
+  table.tbl { width: 100%; border-collapse: collapse; }
+  .tbl th { text-align: left; font-size: 11px; font-weight: 700; color: var(--text-3); padding: 9px 12px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; letter-spacing: .3px; }
+  .tbl td { padding: 8.5px 12px; border-bottom: 1px solid var(--border); font-size: 12.5px; vertical-align: middle; white-space: nowrap; }
+  .tbl tr:last-child td { border-bottom: none; }
+  .tbl td.host { font-weight: 700; max-width: 265px; overflow: hidden; text-overflow: ellipsis; }
+  .tbl td.chain { color: var(--text-2); max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+  .tbl td.r { text-align: right; color: var(--text-2); }
+  .tbl .x { color: var(--text-3); width: 14px; height: 14px; }
+  .net { display: inline-block; padding: 1px 7px; border-radius: 6px; font-size: 10.5px; font-weight: 800; background: var(--surface-2); color: var(--text-2); }
+  .net.udp { background: var(--accent-soft); color: var(--accent); }
+
+  /* rules */
+  .rule-list { flex: 1; min-height: 0; padding: 4px 6px; overflow: hidden; }
+  .rule-row { display: flex; align-items: center; gap: 12px; padding: 8.5px 12px; border-bottom: 1px solid var(--border); font-size: 12.5px; }
+  .rule-row:last-child { border-bottom: none; }
+  .rule-row .idx { width: 26px; color: var(--text-3); font-size: 11px; flex: none; text-align: right; }
+  .rt { flex: none; min-width: 122px; font-size: 10.5px; font-weight: 800; letter-spacing: .2px; padding: 2px 8px; border-radius: 6px; text-align: center; white-space: nowrap; }
+  .rt.type { background: var(--surface-2); color: var(--text-2); }
+  .rule-row .payload { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+  .rule-row .tgt { flex: none; }
+  .rule-row .arrow { color: var(--text-3); flex: none; }
+
+  /* subs */
+  .subs-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .pf-name { font-size: 19px; font-weight: 800; letter-spacing: -.2px; margin-top: 2px; }
+  .pf-meta { font-size: 12px; color: var(--text-2); margin-top: 6px; }
+  .pf-actions { display: flex; gap: 8px; margin-top: 14px; }
+  .input { display: flex; align-items: center; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text-3); font-size: 12.5px; margin-top: 2px; }
+  .import-row { display: flex; gap: 8px; margin-top: 10px; }
+  .set-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 15px 18px; }
+  .set-row b { font-size: 13.5px; }
+  .set-row .sb { font-size: 11.5px; color: var(--text-3); margin-top: 2px; }
+
+  /* settings */
+  .set-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-content: start; }
+  .srow { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 11px 0; border-bottom: 1px solid var(--border); }
+  .srow:last-child { border-bottom: none; padding-bottom: 2px; }
+  .srow:first-of-type { padding-top: 2px; }
+  .srow b { font-size: 13px; display: block; }
+  .srow .sb { font-size: 11.5px; color: var(--text-3); margin-top: 2px; }
+  .srow .val { padding: 5px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); font-size: 12px; font-weight: 700; }
+  .srow .seg span { padding: 4px 11px; font-size: 12px; }
+
+  /* ================= phone ================= */
+  .phone-frame { width: 410px; height: 864px; border-radius: 52px; padding: 10px; background: #0c1017; box-shadow: 0 30px 60px rgba(15,22,44,.35), inset 0 0 0 2px #262e40; }
+  .phone { width: 390px; height: 844px; border-radius: 42px; overflow: hidden; background: var(--bg); color: var(--text); display: flex; flex-direction: column; position: relative; font-size: 13px; line-height: 1.45; }
+  .p-status { height: 40px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 4px 24px 0; font-size: 12px; font-weight: 800; }
+  .p-ic { display: flex; align-items: center; gap: 5px; }
+  .p-ic svg { height: 11px; }
+  .p-head { flex: none; display: flex; align-items: center; justify-content: space-between; padding: 4px 18px 0; }
+  .p-head .b { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 800; }
+  .p-head .logo { width: 26px; height: 26px; border-radius: 8px; }
+  .p-head .logo svg { width: 14px; height: 14px; }
+  .p-icbtn { width: 34px; height: 34px; border-radius: 11px; background: var(--surface); border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; color: var(--text-2); }
+  .p-icbtn svg { width: 16px; height: 16px; }
+  .p-hero { flex: none; display: flex; flex-direction: column; align-items: center; padding-top: 30px; }
+  .p-power { width: 104px; height: 104px; border-radius: 50%; background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; display: flex; align-items: center; justify-content: center; box-shadow: 0 16px 34px var(--accent-ghost), 0 0 0 9px var(--accent-soft); }
+  .p-power svg { width: 42px; height: 42px; }
+  .p-state { font-size: 20px; font-weight: 800; margin-top: 22px; letter-spacing: .2px; }
+  .p-sub { font-size: 12px; color: var(--text-2); margin-top: 4px; }
+  .p-mode { display: flex; justify-content: center; margin-top: 16px; }
+  .p-body { flex: 1; min-height: 0; padding: 18px 16px 0; display: flex; flex-direction: column; gap: 12px; }
+  .p-slim { display: flex; align-items: center; justify-content: space-between; padding: 12px 15px; }
+  .p-slim b { font-size: 13px; }
+  .p-slim .s { font-size: 11px; color: var(--text-3); margin-top: 1px; }
+  .p-card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 13px 15px; box-shadow: var(--shadow-sm); }
+  .p-card .lb { font-size: 11px; color: var(--text-3); font-weight: 700; letter-spacing: .3px; }
+  .p-node { display: flex; align-items: center; gap: 9px; margin-top: 7px; }
+  .p-node .nm { flex: 1; min-width: 0; font-size: 14.5px; font-weight: 800; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .p-node .chev { color: var(--text-3); width: 16px; height: 16px; flex: none; }
+  .p-tr-h { display: flex; align-items: baseline; justify-content: space-between; }
+  .p-tr-h .rates { font-size: 12px; font-weight: 700; color: var(--text-2); display: flex; gap: 10px; }
+  .p-tr-h .rates b { font-weight: 800; }
+  .p-tr-h .rates .dn b { color: var(--accent); }
+  .p-tr-h .rates .up b { color: var(--accent-2); }
+  .p-mini { display: grid; grid-template-columns: 1fr 1fr; gap: 11px; }
+  .p-mini .p-card { padding: 12px 15px; }
+  .p-mini .v { font-size: 15px; font-weight: 800; margin-top: 3px; }
+  .p-mini .s { font-size: 11px; color: var(--text-3); margin-top: 1px; }
+  .p-nav { flex: none; height: 66px; display: flex; align-items: center; justify-content: space-around; padding: 0 8px 8px; border-top: 1px solid var(--border); background: var(--side); }
+  .p-tab { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 10.5px; color: var(--text-3); font-weight: 600; width: 72px; }
+  .p-tab svg { width: 20px; height: 20px; }
+  .p-tab.on { color: var(--accent); font-weight: 800; }
+  .p-list { flex: 1; min-height: 0; padding: 14px 16px 0; display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
+  .p-chipbar { display: flex; gap: 8px; margin-top: 12px; padding: 0 16px; }
+  .p-chipbar .chip { padding: 6px 12px; font-size: 12px; border-radius: 9px; }
+  .p-nrow { display: flex; align-items: center; gap: 9px; background: var(--surface); border: 1px solid var(--border); border-radius: 13px; padding: 11px 13px; box-shadow: var(--shadow-sm); }
+  .p-nrow .nm { flex: 1; min-width: 0; font-size: 13px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .p-nrow.sel { border-color: var(--accent); background: linear-gradient(135deg, var(--accent-soft), var(--surface) 62%); }
+  .p-nrow.sel .ck { color: var(--accent); width: 16px; height: 16px; flex: none; }
+
+  /* ================= board (overview page) ================= */
+  body.board-page { background: #e9edf5; }
+  .board { width: 1340px; margin: 0 auto; padding: 30px 36px 40px; }
+  .board-head { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 22px; }
+  .board-head h1 { margin: 0; font-size: 28px; letter-spacing: -.4px; }
+  .board-head p { margin: 8px 0 0; color: #5b6780; font-size: 13.5px; }
+  .board-head .hint { padding: 8px 14px; border-radius: 999px; background: #fff; border: 1px solid #d8dfec; font-size: 12px; color: #5b6780; white-space: nowrap; }
+  .style-row { display: flex; gap: 22px; align-items: flex-start; padding: 24px; margin-bottom: 22px; border-radius: 26px; background: rgba(255,255,255,.74); border: 1px solid rgba(255,255,255,.9); box-shadow: 0 18px 46px rgba(44,60,102,.09); }
+  .style-meta { width: 236px; flex: none; padding: 6px 2px 4px 4px; }
+  .style-no { display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px; border-radius: 999px; font-size: 12px; font-weight: 800; letter-spacing: .4px; }
+  .style-name { margin: 13px 0 7px; font-size: 23px; font-weight: 850; line-height: 1.2; }
+  .style-desc { margin: 0 0 14px; font-size: 12.5px; line-height: 1.7; color: #59657c; }
+  .swatches { display: flex; gap: 6px; margin-bottom: 14px; }
+  .swatches i { width: 24px; height: 24px; border-radius: 8px; border: 1px solid rgba(0,0,0,.08); }
+  .style-meta ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+  .style-meta li { position: relative; padding-left: 13px; font-size: 12px; line-height: 1.55; color: #3d4a63; }
+  .style-meta li::before { content: ""; position: absolute; left: 0; top: 7px; width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .5; }
+  .preview { flex: none; border-radius: 18px; overflow: hidden; box-shadow: 0 14px 34px rgba(30,42,80,.16); }
+  .preview.desktop { width: 717px; height: 437px; }
+  .preview.desktop .pin { width: 1280px; height: 780px; transform: scale(.56); transform-origin: top left; }
+  .preview.desktop .app { border-radius: 0; }
+  .preview.phone { width: 205px; height: 432px; border-radius: 26px; }
+  .preview.phone .pin { width: 410px; height: 864px; transform: scale(.5); transform-origin: top left; }
+  .board-foot { display: flex; justify-content: space-between; align-items: center; padding: 2px 6px; font-size: 12.5px; color: #5b6780; }
+
+  /* ================= shot page ================= */
+  body.shot { background: var(--page, #dfe4ee); min-height: 100vh; display: flex; align-items: center; justify-content: center; }
+  .shot-stage { padding: 20px; }
+  .shot-stage .app { box-shadow: 0 24px 60px rgba(30,42,80,.20); }
+  .shot-stage .phone-frame { box-shadow: 0 30px 60px rgba(15,22,44,.35), inset 0 0 0 2px #262e40; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+const Q = new URLSearchParams(location.search);
+
+/* ---------- tiny inline-icon set ---------- */
+const I = {
+  logo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2.5 4.5 13.5h6l-1.5 8 9-11h-6z"/></svg>',
+  home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 10.6 12 3.6l8.5 7"/><path d="M5.8 9.4V20h12.4V9.4"/><path d="M10 20v-5.4h4V20"/></svg>',
+  nodes: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.6"/><path d="M3.4 12h17.2"/><path d="M12 3.4c2.7 2.4 4.1 5.3 4.1 8.6s-1.4 6.2-4.1 8.6c-2.7-2.4-4.1-5.3-4.1-8.6s1.4-6.2 4.1-8.6z"/></svg>',
+  sub: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9.6 14.4l4.8-4.8"/><path d="M11 6.9 12.7 5.2a4 4 0 0 1 5.6 5.6L16.6 12.5"/><path d="M13 17.1l-1.7 1.7a4 4 0 0 1-5.6-5.6l1.7-1.7"/></svg>',
+  conn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2.8 12h4l2.5-6.2 5.2 12.4 2.7-6.2h4"/></svg>',
+  rules: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.3 19 5.8v5.7c0 4.7-3 7.9-7 9-4-1.1-7-4.3-7-9V5.8z"/><path d="m8.8 12 2.3 2.3 4.3-4.5"/></svg>',
+  gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7.5h9.5"/><circle cx="16.8" cy="7.5" r="2.1"/><path d="M20 16.5h-9.5"/><circle cx="7.2" cy="16.5" r="2.1"/></svg>',
+  power: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.2v8.4"/><path d="M6.6 6.9a8 8 0 1 0 10.8 0"/></svg>',
+  search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.4"/><path d="m15.8 15.8 4.4 4.4"/></svg>',
+  refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11.5A8 8 0 0 0 5.6 7L4 8.6"/><path d="M4 4v4.6h4.6"/><path d="M4 12.5A8 8 0 0 0 18.4 17l1.6-1.6"/><path d="M20 20v-4.6h-4.6"/></svg>',
+  check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.6 4.4 4.4L19 7.4"/></svg>',
+  chev: '<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 5.5 6.5 6.5L9 18.5"/></svg>',
+  x: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5.5 5.5l13 13M18.5 5.5l-13 13"/></svg>',
+  min: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 12h14"/></svg>',
+  max: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="5.5" y="5.5" width="13" height="13" rx="2"/></svg>',
+  arrow: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
+  clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>',
+  wifi: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 18.5a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2zM7.4 12.9l1.6 1.6a4.3 4.3 0 0 1 6 0l1.6-1.6a6.5 6.5 0 0 0-9.2 0zM4 9.5l1.6 1.6a9 9 0 0 1 12.8 0L20 9.5a11.4 11.4 0 0 0-16 0z"/></svg>'
+};
+
+/* ---------- mock data (real node names from the local subscription) ---------- */
+const NODES = [
+  { nm: 'Japan-TY-3-Rate:1.0', ms: 86, sel: true },
+  { nm: 'Japan-TY-1-Rate:1.0', ms: 88 },
+  { nm: 'Japan-TY-2-Rate:1.0', ms: 92 },
+  { nm: 'Japan-TY-4-Rate:1.0', ms: 95 },
+  { nm: 'Japan-OS-1-Rate:1.0', ms: null, untested: true },
+  { nm: 'HongKong-HK-1-Rate:0.5', ms: 42 },
+  { nm: 'HongKong-HK-2-Rate:0.5', ms: 45 },
+  { nm: 'HongKong-IPLC-HK-BETA1-Rate:1.0', ms: 38 },
+  { nm: 'HongKong-IPLC-HK-BETA2-Rate:1.0', ms: 41 },
+  { nm: 'HongKong-IPLC-HK-BETA3-Rate:1.0', ms: 40 },
+  { nm: 'HongKong-IPLC-HK-BETA4-Rate:1.0', ms: 44 },
+  { nm: 'Singapore-SG-1-Rate:1.0', ms: 103 },
+  { nm: 'Singapore-SG-2-Rate:1.0', ms: 108 },
+  { nm: 'UnitedStates-US-1-Rate:1.5', ms: 182 },
+  { nm: 'UnitedStates-US-2-Rate:1.0', ms: 176 },
+  { nm: 'Australia-AU-1-Rate:0.5', ms: null, timeout: true },
+  { nm: 'Germany-DE-1-Rate:1.0', ms: 241 },
+  { nm: 'Estonia-EE-1-Rate:0.1', ms: 298 }
+];
+const REGION = { Japan: 'JP', HongKong: 'HK', Singapore: 'SG', UnitedStates: 'US', Australia: 'AU', Germany: 'DE', Estonia: 'EE' };
+function regionOf(n) { return REGION[n.split('-')[0]] || '··'; }
+function latBadge(ms, opts) {
+  opts = opts || {};
+  if (opts.untested) return '<span class="lat none">未测速</span>';
+  if (ms == null) return '<span class="lat bad">超时</span>';
+  const cls = ms < 100 ? 'ok' : (ms < 200 ? 'warn' : 'bad');
+  return '<span class="lat ' + cls + '">' + ms + ' ms</span>';
+}
+
+const CONNS = [
+  { host: 'api.openai.com:443', net: 'TCP', rule: 'DOMAIN-SUFFIX', chain: 'Proxy → Japan-TY-3-Rate:1.0', up: '64 KB', down: '2.1 MB', dur: '12:48' },
+  { host: 'raw.githubusercontent.com:443', net: 'TCP', rule: 'DOMAIN-SUFFIX', chain: 'Proxy → Japan-TY-3-Rate:1.0', up: '38 KB', down: '1.4 MB', dur: '07:31' },
+  { host: 'rr1---sn-8xgn5uxa.googlevideo.com:443', net: 'UDP', rule: 'DOMAIN-KEYWORD', chain: 'Proxy → HongKong-IPLC-HK-BETA1-Rate:1.0', up: '212 KB', down: '18.6 MB', dur: '21:03' },
+  { host: 'github.com:443', net: 'TCP', rule: 'DOMAIN-SUFFIX', chain: 'Proxy → Japan-TY-3-Rate:1.0', up: '46 KB', down: '3.2 MB', dur: '16:22' },
+  { host: 'www.google.com:443', net: 'TCP', rule: 'DOMAIN-KEYWORD', chain: 'Proxy → Japan-TY-3-Rate:1.0', up: '12 KB', down: '864 KB', dur: '05:12' },
+  { host: 'api.telegram.org:443', net: 'TCP', rule: 'DOMAIN-SUFFIX', chain: 'Proxy → Singapore-SG-1-Rate:1.0', up: '28 KB', down: '512 KB', dur: '08:40' },
+  { host: 'registry.npmjs.org:443', net: 'TCP', rule: 'DOMAIN-SUFFIX', chain: 'Proxy → Japan-TY-3-Rate:1.0', up: '9 KB', down: '224 KB', dur: '01:19' },
+  { host: 'cdn.jsdelivr.net:443', net: 'TCP', rule: 'DOMAIN-SUFFIX', chain: 'Proxy → Japan-TY-3-Rate:1.0', up: '15 KB', down: '1.1 MB', dur: '03:55' },
+  { host: 'ws.audioscrobbler.com:443', net: 'UDP', rule: 'DOMAIN-SUFFIX', chain: 'Proxy → HongKong-HK-1-Rate:0.5', up: '6 KB', down: '48 KB', dur: '00:42' },
+  { host: 'www.baidu.com:443', net: 'TCP', rule: 'GEOIP CN', chain: 'DIRECT', up: '4 KB', down: '96 KB', dur: '00:18' }
+];
+
+const RULES = [
+  { type: 'RULE-SET', payload: 'reject', tgt: 'REJECT' },
+  { type: 'DOMAIN-KEYWORD', payload: 'google', tgt: 'Proxy' },
+  { type: 'DOMAIN-SUFFIX', payload: 'github.com', tgt: 'Proxy' },
+  { type: 'DOMAIN-SUFFIX', payload: 'githubusercontent.com', tgt: 'Proxy' },
+  { type: 'DOMAIN-SUFFIX', payload: 'openai.com', tgt: 'Proxy' },
+  { type: 'DOMAIN-SUFFIX', payload: 'anthropic.com', tgt: 'Proxy' },
+  { type: 'DOMAIN-SUFFIX', payload: 'telegram.org', tgt: 'Proxy' },
+  { type: 'DOMAIN-KEYWORD', payload: 'youtube', tgt: 'Proxy' },
+  { type: 'IP-CIDR', payload: '8.8.8.8/32', tgt: 'Proxy' },
+  { type: 'GEOIP', payload: 'CN', tgt: 'DIRECT' },
+  { type: 'DOMAIN-SUFFIX', payload: 'cn', tgt: 'DIRECT' },
+  { type: 'DOMAIN-SUFFIX', payload: 'baidu.com', tgt: 'DIRECT' },
+  { type: 'MATCH', payload: '（兜底）', tgt: 'Proxy' }
+];
+
+/* ---------- traffic chart ---------- */
+let uid = 0;
+function trafficChart() {
+  uid++;
+  const dnFill = 'gdn' + uid, upFill = 'gup' + uid;
+  const dnLine = 'M0,118 C24,112 38,92 60,96 C82,100 96,124 120,120 C144,116 158,84 184,88 C210,92 222,116 248,112 C274,108 288,58 316,64 C344,70 356,100 384,96 C412,92 426,74 452,80 C478,86 494,52 522,56 C550,60 566,30 596,36 L620,34';
+  const upLine = 'M0,136 C28,134 44,126 68,128 C92,130 108,138 136,136 C164,134 180,120 208,122 C236,124 252,134 280,132 C308,130 326,112 352,114 C378,116 396,128 424,126 C452,124 470,110 498,112 C526,114 544,100 574,102 L620,100';
+  return '<div class="chart"><svg viewBox="0 0 620 150" preserveAspectRatio="none">' +
+    '<defs>' +
+    '<linearGradient id="' + dnFill + '" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--accent);stop-opacity:.28"/><stop offset="1" style="stop-color:var(--accent);stop-opacity:0"/></linearGradient>' +
+    '<linearGradient id="' + upFill + '" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--accent-2);stop-opacity:.22"/><stop offset="1" style="stop-color:var(--accent-2);stop-opacity:0"/></linearGradient>' +
+    '</defs>' +
+    '<path d="M0,40 H620 M0,80 H620 M0,120 H620" style="stroke:var(--border);stroke-width:1;fill:none;stroke-dasharray:3 5"/>' +
+    '<path d="' + dnLine + ' L620,150 L0,150 Z" fill="url(#' + dnFill + ')"/>' +
+    '<path d="' + upLine + ' L620,150 L0,150 Z" fill="url(#' + upFill + ')"/>' +
+    '<path d="' + dnLine + '" style="fill:none;stroke:var(--accent);stroke-width:2.4;stroke-linecap:round"/>' +
+    '<path d="' + upLine + '" style="fill:none;stroke:var(--accent-2);stroke-width:2;stroke-linecap:round"/>' +
+    '<circle cx="620" cy="34" r="4" style="fill:var(--accent)"/>' +
+    '</svg></div>';
+}
+function miniChart() {
+  uid++;
+  const g = 'gm' + uid;
+  const dn = 'M0,44 C14,40 24,26 40,30 C56,34 66,50 84,46 C102,42 112,18 132,22 C152,26 162,44 182,40 C202,36 214,14 236,18 C258,22 270,34 288,30 C306,26 318,8 340,12 L360,10';
+  return '<svg viewBox="0 0 360 60" preserveAspectRatio="none" style="width:100%;height:74px;display:block;margin-top:8px"><defs><linearGradient id="' + g + '" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--accent);stop-opacity:.3"/><stop offset="1" style="stop-color:var(--accent);stop-opacity:0"/></linearGradient></defs><path d="' + dn + ' L360,60 L0,60 Z" fill="url(#' + g + ')"/><path d="' + dn + '" style="fill:none;stroke:var(--accent);stroke-width:2.2;stroke-linecap:round"/></svg>';
+}
+
+/* ---------- desktop screens ---------- */
+const NAV = [
+  ['overview', '概览', 'home'], ['nodes', '节点', 'nodes'], ['subs', '订阅', 'sub'],
+  ['conns', '连接', 'conn'], ['rules', '规则', 'rules'], ['settings', '设置', 'gear']
+];
+const TITLES = {
+  overview: ['概览', '实时状态与流量'],
+  nodes: ['节点', '选择与延迟测试'],
+  subs: ['订阅', '配置导入与更新'],
+  conns: ['连接', '当前活动连接'],
+  rules: ['规则', '按顺序匹配'],
+  settings: ['设置', '偏好与内核']
+};
+
+function screenOverview() {
+  const quick = NODES.filter(n => n.nm !== 'Japan-TY-3-Rate:1.0' && n.ms && n.ms < 110).slice(0, 3);
+  return (
+    '<div class="card hero">' +
+      '<div class="hero-l">' +
+        '<span class="bigswitch"><i></i></span>' +
+        '<div><div class="hero-t">代理已开启</div><div class="hero-s">规则模式 · 系统代理 127.0.0.1:7897 · 启动于 13:12</div></div>' +
+      '</div>' +
+      '<div class="seg"><span class="on">规则</span><span>全局</span><span>直连</span></div>' +
+    '</div>' +
+    '<div class="grid2">' +
+      '<div class="card cur-node">' +
+        '<div class="card-h"><h3>当前节点</h3><span class="pill pill-accent">Proxy · 手动选择</span></div>' +
+        '<div class="cn-name"><span class="tag">JP</span> Japan-TY-3-Rate:1.0</div>' +
+        '<div class="cn-meta">' + latBadge(86) + '<span class="mut">Trojan · 1 分钟前测速</span></div>' +
+        '<div class="cn-list">' +
+          quick.map(n => '<div class="cn-row"><span class="tag">' + regionOf(n.nm) + '</span><span class="nm">' + n.nm + '</span>' + latBadge(n.ms) + '</div>').join('') +
+        '</div>' +
+        '<div class="cn-foot"><span class="mut" style="font-size:11.5px">共 40 个节点 · Auto 组会自动选最低延迟</span><button class="btn ghost">切换节点 ' + I.arrow + '</button></div>' +
+      '</div>' +
+      '<div class="card traffic">' +
+        '<div class="card-h"><h3>实时流量</h3><div class="tr-legend"><span><i style="background:var(--accent)"></i>下载</span><span><i style="background:var(--accent-2)"></i>上传</span></div></div>' +
+        '<div class="tr-rates">' +
+          '<div class="r"><span class="arrow dn">↓</span><b>8.4</b><small>MB/s</small></div>' +
+          '<div class="r"><span class="arrow up">↑</span><b>1.2</b><small>MB/s</small></div>' +
+          '<span class="mut" style="font-size:11.5px;margin-left:auto">最近 60 秒</span>' +
+        '</div>' +
+        trafficChart() +
+        '<div class="tr-totals"><span>本次累计 下载 <b>1.24 GB</b></span><span>上传 <b>168 MB</b></span><span>内存 <b>46 MB</b></span></div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="grid4">' +
+      '<div class="card stat"><div class="stat-ic">' + I.nodes + '</div><div><div class="lb">节点</div><div class="vl">40</div><div class="sb">2 个分组 · Proxy / Auto</div></div></div>' +
+      '<div class="card stat"><div class="stat-ic">' + I.rules + '</div><div><div class="lb">规则</div><div class="vl">478</div><div class="sb">规则模式生效中</div></div></div>' +
+      '<div class="card stat"><div class="stat-ic">' + I.conn + '</div><div><div class="lb">活动连接</div><div class="vl">12</div><div class="sb">TCP 9 · UDP 3</div></div></div>' +
+      '<div class="card stat"><div class="stat-ic">' + I.sub + '</div><div><div class="lb">系统代理</div><div class="vl" style="font-size:16px">已开启</div><div class="sb">退出时自动恢复</div></div><span class="switch on"><i></i></span></div>' +
+    '</div>'
+  );
+}
+
+function nodeCard(n) {
+  const cls = 'ncard' + (n.sel ? ' sel' : '');
+  return '<div class="' + cls + '">' +
+    '<div class="nc-top"><span class="tag">' + regionOf(n.nm) + '</span><span class="nm">' + n.nm + '</span>' + (n.sel ? '<span class="ck">' + I.check + '</span>' : '') + '</div>' +
+    '<div class="nc-bot">' + latBadge(n.ms, n) + '<span class="tp">Trojan</span></div>' +
+    '</div>';
+}
+function screenNodes() {
+  return (
+    '<div class="cmd">' +
+      '<div class="chips"><span class="chip on">Proxy <small>手动选择 · 40</small></span><span class="chip">Auto <small>自动选择 · 40</small></span></div>' +
+      '<div class="cmd-r"><div class="search">' + I.search + '搜索节点…</div><button class="btn primary">' + I.refresh + '测速</button></div>' +
+    '</div>' +
+    '<div class="nodes-grid">' + NODES.map(nodeCard).join('') + '</div>' +
+    '<div class="footnote"><span>共 40 个节点 · 点击卡片立即切换</span><span>按订阅顺序显示 · 测速后可切换按延迟排序</span></div>'
+  );
+}
+
+const TGT_CLS = { Proxy: 'pill-accent', DIRECT: 'pill-ghost', REJECT: 'pill-bad' };
+function screenConns() {
+  let rows = '';
+  for (let i = 0; i < CONNS.length; i++) {
+    const c = CONNS[i];
+    const tgt = c.chain.split(' ')[0];
+    rows += '<tr>' +
+      '<td class="host">' + c.host + '</td>' +
+      '<td><span class="net' + (c.net === 'UDP' ? ' udp' : '') + '">' + c.net + '</span></td>' +
+      '<td><span class="pill pill-ghost">' + c.rule + '</span></td>' +
+      '<td class="chain"><span class="pill ' + (TGT_CLS[tgt] || 'pill-ghost') + '">' + tgt + '</span>' + (c.chain.includes('→') ? ' → ' + c.chain.split('→')[1].trim() : '') + '</td>' +
+      '<td class="r">' + c.up + '</td><td class="r">' + c.down + '</td><td class="r">' + c.dur + '</td>' +
+      '<td style="width:24px"><svg class="x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5.5 5.5l13 13M18.5 5.5l-13 13"/></svg></td>' +
+    '</tr>';
+  }
+  return (
+    '<div class="cmd">' +
+      '<div class="cmd-l"><h3>活动连接</h3><span class="pill pill-ok">12 个</span><span class="mut" style="font-size:12px">总下载 28.4 MB · 总上传 434 KB</span></div>' +
+      '<div class="cmd-r"><div class="search">' + I.search + '搜索主机或规则…</div><button class="btn danger">关闭全部连接</button></div>' +
+    '</div>' +
+    '<div class="card table-card"><table class="tbl">' +
+      '<thead><tr><th>主机 / 地址</th><th>网络</th><th>规则</th><th>节点或链</th><th style="text-align:right">上行</th><th style="text-align:right">下行</th><th style="text-align:right">时长</th><th></th></tr></thead>' +
+      '<tbody>' + rows + '</tbody>' +
+    '</table></div>'
+  );
+}
+
+function screenRules() {
+  let rows = '';
+  RULES.forEach((r, i) => {
+    rows += '<div class="rule-row">' +
+      '<span class="idx">' + (i + 1) + '</span>' +
+      '<span class="rt type">' + r.type + '</span>' +
+      '<span class="payload">' + r.payload + '</span>' +
+      '<span class="arrow">' + I.arrow + '</span>' +
+      '<span class="tgt pill ' + (TGT_CLS[r.tgt] || 'pill-ghost') + '">' + r.tgt + '</span>' +
+    '</div>';
+  });
+  return (
+    '<div class="cmd">' +
+      '<div class="cmd-l"><h3>规则</h3><span class="pill pill-ghost">共 478 条</span><span class="mut" style="font-size:12px">从上到下匹配，MATCH 兜底</span></div>' +
+      '<div class="cmd-r"><div class="search">' + I.search + '搜索规则…</div></div>' +
+    '</div>' +
+    '<div class="card rule-list">' + rows + '</div>'
+  );
+}
+
+function screenSubs() {
+  return (
+    '<div class="subs-grid">' +
+      '<div class="card">' +
+        '<div class="card-h"><h3>当前订阅</h3><span class="pill pill-ok">使用中</span></div>' +
+        '<div class="pf-name">shadowsocks_1687206</div>' +
+        '<div class="pf-meta">本地文件 · 40 个节点 · 478 条规则 · 2 个分组</div>' +
+        '<div class="pf-meta mut">更新于 2026-12-17 13:07</div>' +
+        '<div class="pf-actions"><button class="btn primary">' + I.refresh + '更新订阅</button><button class="btn">重新导入</button><button class="btn">导出配置</button></div>' +
+      '</div>' +
+      '<div class="card">' +
+        '<div class="card-h"><h3>导入新订阅</h3></div>' +
+        '<div class="input">粘贴订阅链接，例如 https://example.com/subscribe?token=…</div>' +
+        '<div class="import-row"><button class="btn primary">从链接导入</button><button class="btn">选择本地 .yaml 文件</button></div>' +
+        '<div class="pf-meta mut" style="margin-top:12px">支持 Clash / mihomo 订阅链接与本地配置文件，导入后自动解析节点和规则。</div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="card set-row"><div><b>自动更新订阅</b><div class="sb">每 24 小时在后台自动拉取一次最新配置</div></div><span class="switch on"><i></i></span></div>' +
+    '<div class="card set-row"><div><b>切换订阅时保留节点选择</b><div class="sb">新配置里同名节点沿用当前选择，否则回退到 Auto 组</div></div><span class="switch on"><i></i></span></div>' +
+    '<div class="card set-row"><div><b>启动时自动更新</b><div class="sb">打开客户端后先更新订阅再启动内核</div></div><span class="switch"><i></i></span></div>'
+  );
+}
+
+function srow(title, sub, ctrl) {
+  return '<div class="srow"><div><b>' + title + '</b><div class="sb">' + sub + '</div></div>' + ctrl + '</div>';
+}
+function screenSettings() {
+  return (
+    '<div class="set-grid">' +
+      '<div class="card">' +
+        '<div class="card-h"><h3>代理</h3></div>' +
+        srow('混合端口', 'HTTP 与 SOCKS5 共用端口（127.0.0.1）', '<span class="val">7897</span>') +
+        srow('系统代理', '自动设置 Windows 系统代理，退出时恢复', '<span class="switch on"><i></i></span>') +
+        srow('允许局域网连接', '让同一 Wi-Fi 下的手机等设备共享代理', '<span class="switch"><i></i></span>') +
+      '</div>' +
+      '<div class="card">' +
+        '<div class="card-h"><h3>启动</h3></div>' +
+        srow('开机自启', '登录 Windows 后自动运行', '<span class="switch on"><i></i></span>') +
+        srow('启动时最小化到托盘', '不弹出主窗口，只显示托盘图标', '<span class="switch on"><i></i></span>') +
+        srow('关闭窗口时最小化到托盘', '点 × 不退出程序，内核继续运行', '<span class="switch on"><i></i></span>') +
+      '</div>' +
+      '<div class="card">' +
+        '<div class="card-h"><h3>外观</h3></div>' +
+        srow('主题', '自动跟随 Windows 深色 / 浅色模式', '<div class="seg"><span>跟随系统</span><span class="on">浅色</span><span>深色</span></div>') +
+        srow('节点卡片显示协议', '在延迟旁边显示 Trojan / VMess 等', '<span class="switch on"><i></i></span>') +
+        srow('延迟用毫秒显示', '关闭后显示“良好 / 较慢 / 超时”', '<span class="switch on"><i></i></span>') +
+      '</div>' +
+      '<div class="card">' +
+        '<div class="card-h"><h3>内核</h3></div>' +
+        srow('mihomo 内核', '运行中 · v1.19.10 · 启动于 13:12', '<div style="display:flex;gap:8px"><button class="btn">重启内核</button><button class="btn">检查更新</button></div>') +
+        srow('数据目录', '配置文件、日志与缓存', '<span class="val">D:\\data\\clash-lite\\data</span>') +
+        srow('日志级别', '排查问题时调成 debug', '<div class="seg"><span class="on">info</span><span>debug</span><span>warn</span></div>') +
+      '</div>' +
+    '</div>'
+  );
+}
+
+const SCREENS = { overview: screenOverview, nodes: screenNodes, subs: screenSubs, conns: screenConns, rules: screenRules, settings: screenSettings };
+
+function renderApp(theme, screen) {
+  const nav = NAV.map(n => '<div class="nav-item' + (n[0] === screen ? ' active' : '') + '">' + I[n[2]] + '<span>' + n[1] + '</span></div>').join('');
+  const t = TITLES[screen] || ['', ''];
+  return '<div class="app" data-theme="' + theme + '">' +
+    '<div class="side">' +
+      '<div class="brand"><div class="logo">' + I.logo + '</div><div><b>Clash Lite</b><small>v0.1 · Windows</small></div></div>' +
+      '<div class="nav">' + nav + '</div>' +
+      '<div class="side-foot"><div class="row"><span class="dot"></span>内核运行中</div><small>mihomo v1.19.10<br>混合端口 7897</small></div>' +
+    '</div>' +
+    '<div class="main">' +
+      '<div class="tbar"><div class="tt">' + t[0] + '<small>' + t[1] + '</small></div>' +
+        '<div class="wctl"><span>' + I.min + '</span><span>' + I.max + '</span><span>' + I.x + '</span></div></div>' +
+      '<div class="content" id="scr-' + screen + '">' + SCREENS[screen]() + '</div>' +
+    '</div>' +
+  '</div>';
+}
+
+/* ---------- phone screens ---------- */
+function renderPhone(theme, screen) {
+  const status = '<div class="p-status"><span>13:20</span><span class="p-ic">' +
+    '<svg width="15" height="11" viewBox="0 0 16 12" fill="currentColor"><rect x="0" y="7" width="3" height="5" rx="1"/><rect x="4.3" y="5" width="3" height="7" rx="1"/><rect x="8.6" y="2.5" width="3" height="9.5" rx="1"/><rect x="12.9" y="0" width="3" height="12" rx="1"/></svg>' +
+    I.wifi +
+    '<svg width="22" height="11" viewBox="0 0 24 12"><rect x="0.6" y="0.6" width="19" height="10.8" rx="3" fill="none" stroke="currentColor" stroke-opacity=".5"/><rect x="2.4" y="2.4" width="13.5" height="7.2" rx="1.6" fill="currentColor"/><rect x="21.2" y="4" width="2.2" height="4" rx="1" fill="currentColor" fill-opacity=".5"/></svg>' +
+    '</span></div>';
+
+  if (screen === 'nodes') {
+    const rows = NODES.slice(0, 13).map(n =>
+      '<div class="p-nrow' + (n.sel ? ' sel' : '') + '"><span class="tag">' + regionOf(n.nm) + '</span><span class="nm">' + n.nm + '</span>' +
+      (n.sel ? '<span class="ck">' + I.check + '</span>' : '') + latBadge(n.ms, n) + '</div>').join('');
+    const tabs = [['home', '概览', 'home'], ['nodes', '节点', 'nodes'], ['subs', '订阅', 'sub'], ['settings', '设置', 'gear']]
+      .map(t => '<div class="p-tab' + (t[0] === 'nodes' ? ' on' : '') + '">' + I[t[2]] + '<span>' + t[1] + '</span></div>').join('');
+    return '<div class="phone-frame"><div class="phone" data-theme="' + theme + '">' + status +
+      '<div class="p-head" style="margin-top:6px"><div style="font-size:20px;font-weight:800">节点</div><div class="p-icbtn">' + I.refresh + '</div></div>' +
+      '<div class="p-chipbar"><span class="chip on">Proxy</span><span class="chip">Auto</span><span class="chip" style="margin-left:auto;border:none;background:transparent;color:var(--accent);padding-right:0">延迟 ↑</span></div>' +
+      '<div class="p-list">' + rows + '</div>' +
+      '<div class="p-nav">' + tabs + '</div>' +
+    '</div></div>';
+  }
+
+  const tabs = [['home', '概览', 'home'], ['nodes', '节点', 'nodes'], ['subs', '订阅', 'sub'], ['settings', '设置', 'gear']]
+    .map(t => '<div class="p-tab' + (t[0] === 'home' ? ' on' : '') + '">' + I[t[2]] + '<span>' + t[1] + '</span></div>').join('');
+  return '<div class="phone-frame"><div class="phone" data-theme="' + theme + '">' + status +
+    '<div class="p-head"><div class="b"><div class="logo">' + I.logo + '</div>Clash Lite</div><div class="p-icbtn">' + I.gear + '</div></div>' +
+    '<div class="p-hero">' +
+      '<div class="p-power">' + I.power + '</div>' +
+      '<div class="p-state">已连接</div>' +
+      '<div class="p-sub">VPN 已开启 · 规则模式 · 127.0.0.1:7897</div>' +
+      '<div class="p-mode"><div class="seg"><span class="on">规则</span><span>全局</span><span>直连</span></div></div>' +
+    '</div>' +
+    '<div class="p-body">' +
+      '<div class="p-card"><div class="lb">当前节点</div>' +
+        '<div class="p-node"><span class="tag">JP</span><span class="nm">Japan-TY-3-Rate:1.0</span>' + latBadge(86) + I.chev + '</div></div>' +
+      '<div class="p-card"><div class="p-tr-h"><div class="lb">实时流量</div><div class="rates"><span class="dn">↓ <b>8.4 MB/s</b></span><span class="up">↑ <b>1.2 MB/s</b></span></div></div>' + miniChart() + '</div>' +
+      '<div class="p-card p-slim"><div><b>自动更新订阅</b><div class="s">每 24 小时自动拉取最新配置</div></div><span class="switch on"><i></i></span></div>' +
+      '<div class="p-mini">' +
+        '<div class="p-card"><div class="lb">订阅</div><div class="v">shadowsocks_…</div><div class="s">40 个节点 · 12-17 更新</div></div>' +
+        '<div class="p-card"><div class="lb">活动连接</div><div class="v">12 个</div><div class="s">TCP 9 · UDP 3</div></div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="p-nav">' + tabs + '</div>' +
+  '</div></div>';
+}
+
+/* ---------- pages ---------- */
+const THEMES = {
+  a: {
+    tag: 'A · 推荐', tagBg: '#eef0ff', tagFg: '#5b6cf0',
+    name: '云白 · 清爽蓝紫',
+    desc: '浅色打底 + 蓝紫点缀，层级清爽，最像“日常工具”的干净感，桌面和手机都耐看。',
+    sw: ['#5b6cf0', '#8a63f4', '#f4f6fb', '#1b2334'],
+    li: ['主色 蓝紫 #5b6cf0，高亮紫 #8a63f4', '白卡片 + 浅阴影，白天看最舒服', '适合想要“干净、好上手”的日常桌面']
+  },
+  b: {
+    tag: 'B · 深色', tagBg: '#12332f', tagFg: '#2dd4bf',
+    name: '石墨 · 深色科技',
+    desc: '深灰底 + 青绿高亮，晚上或挂副屏不刺眼，氛围更“极客”，流量图在深色下最好看。',
+    sw: ['#2dd4bf', '#818cf8', '#0d1017', '#e8edf7'],
+    li: ['主色 青绿 #2dd4bf，辅助 靛紫 #818cf8', '深色底 + 微发光高亮，长时间挂后台友好', '适合晚上用、喜欢深色界面']
+  },
+  c: {
+    tag: 'C · 暖色', tagBg: '#e2f0ec', tagFg: '#0f766e',
+    name: '青瓷 · 米白暖调',
+    desc: '暖米白纸感 + 墨青点缀，安静耐看，不像工具软件那么冷，有点手账味道。',
+    sw: ['#0f766e', '#c98a2b', '#f3efe6', '#2b2e27'],
+    li: ['主色 墨青 #0f766e，点缀 琥珀 #c98a2b', '暖米白底，和 CatAgent 的云朵芋泥一个路子', '适合喜欢温润纸感、不想太白或太黑']
+  }
+};
+
+function renderBoard() {
+  let rows = '';
+  for (const k of ['a', 'b', 'c']) {
+    const t = THEMES[k];
+    rows += '<section class="style-row">' +
+      '<div class="style-meta">' +
+        '<span class="style-no" style="background:' + t.tagBg + ';color:' + t.tagFg + '">' + t.tag + '</span>' +
+        '<div class="style-name">' + t.name + '</div>' +
+        '<p class="style-desc">' + t.desc + '</p>' +
+        '<div class="swatches">' + t.sw.map(c => '<i style="background:' + c + '"></i>').join('') + '</div>' +
+        '<ul>' + t.li.map(x => '<li>' + x + '</li>').join('') + '</ul>' +
+      '</div>' +
+      '<div class="preview desktop"><div class="pin">' + renderApp(k, 'overview') + '</div></div>' +
+      '<div class="preview phone"><div class="pin">' + renderPhone(k, 'home') + '</div></div>' +
+    '</section>';
+  }
+  return '<div class="board">' +
+    '<header class="board-head">' +
+      '<div><h1>Clash Lite 客户端 · 界面风格探索</h1>' +
+      '<p>同一套界面结构，3 套配色 / 质感。Windows（左：概览页）和 Android（右：主页）用同一套风格。</p></div>' +
+      '<span class="hint">效果图 · 未动代码</span>' +
+    '</header>' + rows +
+    '<footer class="board-foot"><span>界面结构：左侧导航（概览 / 节点 / 订阅 / 连接 / 规则 / 设置）· 顶部“规则 / 全局 / 直连”分段切换 · 点节点卡片即切换并测速 · 手机端为底部导航 + 大开关</span><span>选 A / B / C 即可，也可以混搭</span></footer>' +
+  '</div>';
+}
+
+function boot() {
+  const root = document.getElementById('root');
+  const view = Q.get('view') || 'overview';
+  if (view === 'shot') {
+    document.body.className = 'shot';
+    const theme = Q.get('theme') || 'a';
+    const device = Q.get('device') || 'desktop';
+    const screen = Q.get('screen') || (device === 'desktop' ? 'overview' : 'home');
+    document.body.setAttribute('data-theme', theme);
+    if (device === 'desktop') root.innerHTML = '<div class="shot-stage">' + renderApp(theme, screen) + '</div>';
+    else root.innerHTML = '<div class="shot-stage">' + renderPhone(theme, screen) + '</div>';
+  } else {
+    document.body.className = 'board-page';
+    root.innerHTML = renderBoard();
+  }
+}
+boot();
+</script>
+</body>
+</html>
