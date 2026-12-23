@@ -9,6 +9,7 @@
 
     <!-- 用于分应用代理列出可启动应用（Android 11+ 包可见性声明） -->
     <queries>
+        <package android:name="com.clashlite.core" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />

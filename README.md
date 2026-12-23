@@ -4,7 +4,7 @@
 
 ## 下载
 
-**v0.1.1** 修复了内核首次重启失败后停止重试的问题。Windows 和 Android 共用连接采样结果，后台约每 10 秒更新一次流量统计。升级前请阅读[使用说明](dist/使用说明.md)。
+**v0.1.2** 新增 Windows 按需启动的 TUN 服务、双端独立内核更新和概览页节点重测。Windows 任选一个版本，Android 日常使用只需安装主应用。升级前请阅读[使用说明](dist/使用说明.md)。
 
 | 平台 | 安装包 | 说明 |
 |---|---|---|
@@ -12,7 +12,9 @@
 | Windows (x64) | [ClashLite.exe](https://github.com/onepilipig/clash-lite/releases/latest/download/ClashLite.exe) | 单文件绿色版，内置 mihomo 内核与离线 `Country.mmdb`（另支持 `onedir` 极速绿色目录版） |
 | Android (arm64-v8a) | [ClashLite-Android.apk](https://github.com/onepilipig/clash-lite/releases/latest/download/ClashLite-Android.apk) | 基于 VpnService（IPv4 + IPv6 TUN），首次开启需授权 VPN |
 
-以上链接始终指向最新 Release，可用 [SHA256SUMS.txt](https://github.com/onepilipig/clash-lite/releases/latest/download/SHA256SUMS.txt) 核对文件。全部版本见 [Releases](https://github.com/onepilipig/clash-lite/releases)。
+[Android 独立内核包 v1.19.35](https://github.com/onepilipig/clash-lite/releases/download/v0.1.2/ClashLite-Core-v1.19.35.apk) 供单独切换内核使用。主应用已经内置同版本，无需重复安装。
+
+上表链接始终指向最新 Release，可用 [SHA256SUMS.txt](https://github.com/onepilipig/clash-lite/releases/latest/download/SHA256SUMS.txt) 核对文件。全部版本见 [Releases](https://github.com/onepilipig/clash-lite/releases)。
 
 ## 功能特性
 
@@ -32,7 +34,7 @@
   - 内置内核实时日志页（INFO / WARN / ERR 分级过滤、搜索与清空）
   - 支持查看并一键通过本地代理更新 Geo 规则数据库（`geoip.metadb` / `geosite.dat` / `Country.mmdb`）
 - **Windows 桌面版**：
-  - `pywebview` 无边框窗口（含跨屏 DPI 适配）+ 系统代理（完整 RFC 1918 私有网段绕过、退出自动恢复）+ **TUN 虚拟网卡模式**（含一键提权重启）
+  - `pywebview` 无边框窗口（含跨屏 DPI 适配）+ 系统代理（完整 RFC 1918 私有网段绕过、退出自动恢复）+ **TUN 虚拟网卡模式**（支持安装服务或提权重启）
   - 动态状态托盘图标（红/灰/绿/紫角标）+ 托盘模式切换子菜单 + 单实例 IPC 自动唤起与 `clash://` 协议关联 + 开机自启 / 启动自动开启系统代理
 - **Android 版**：
   - Kotlin `WebView` 非阻塞异步桥接 + SnakeYAML 结构化配置合并 + Edge-to-Edge 安全区适配
@@ -57,7 +59,7 @@
 ### Windows（`ClashLite.exe` / `ClashLite-Portable`）
 
 1. 准备 Python 3 环境：`pip install -r windows/requirements.txt`
-2. 编译 mihomo（Windows amd64）并放到 `core/win/mihomo.exe`（`Country.mmdb` 默认复用 `android/app/src/main/assets/Country.mmdb`）
+2. 准备 Go 和 mihomo 源码，执行 `windows/service/build.ps1 -Source <mihomo源码目录> -Version v1.19.35`。脚本通过 Go overlay 加入按需启动的 Windows TUN 服务并生成 `core/win/mihomo.exe`，不会改动上游源码。直接放入原版 mihomo 不包含服务安装入口。离线数据库默认复用 Android 资源。
 3. 打包单文件版：
    ```
    python -m PyInstaller --noconfirm --workpath build/work --distpath dist build/ClashLite.spec
@@ -77,6 +79,24 @@
    ```
    cd android && ./gradlew assembleRelease
    ```
+
+### Windows 服务模式（客户端 v0.1.2 起）
+
+普通用户在「设置 → 代理 → Windows 服务模式」点击「安装服务」并通过一次 UAC 授权。安装器将固定的内置程序复制到 Program Files 的 ClashLiteTun 目录，注册手动启动的服务，只向安装账户授予查询和启停权限。服务运行固定 TUN 转发配置，不接受自定义程序路径或订阅。流量经回环 SOCKS5 交给用户态内核分流。关闭 TUN 后服务退出，无需常驻。
+
+更新独立 mihomo 不会替换受保护的服务组件。升级该组件时，关闭 TUN，卸载旧服务，再从新版客户端安装。
+
+### 独立更新 mihomo（客户端 v0.1.2 起）
+
+进入「设置 → 内核与外观 → 内核更新」。Windows 直接检查上游稳定版。Android 使用同签名的独立内核 APK，用户安装后在设置里切换，主应用无需重新打包。两端均保留内置版本。
+
+Android 维护者可单独构建内核包。准备好带 `with_gvisor,cmfa` 标签的 Android ARM64 内核，将其放到独立目录的 `arm64-v8a/libmihomo.so`，内核的 `-v` 输出须与包版本一致。以下命令在 `android/` 目录运行，将路径和版本替换为实际值。省略 `coreLibDir` 时使用主应用的 jniLibs。
+
+```powershell
+.\gradlew.bat :app:assembleRelease -PcoreOnly '-PcoreVersion=1.19.35' '-PcoreLibDir=D:\build\mihomo' '-Pkotlin.stdlib.default.dependency=false'
+```
+
+沿用主应用签名，将 `app/build/coreOnly/outputs/apk/release/app-release.apk` 重命名为 `ClashLite-Core-v1.19.35.apk`（匹配实际版本），作为本仓库正式 Release 的附件上传即可。可以单独发布内核版本。主应用会检查最近 10 个发布条目，跳过草稿和预发布。升级内置内核时同步调整 `windows/core_update.py` 和 `CorePack.kt` 的 `BUNDLED` 常量。
 
 ## 文档
 

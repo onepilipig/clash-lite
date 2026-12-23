@@ -1,4 +1,7 @@
 """隔离回归测试。python -B windows/tools/test_runtime.py"""
+import hashlib
+import io
+import zipfile
 import socket
 import sys
 import tempfile
@@ -8,8 +11,11 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import backend
+import core_update
 import paths
 import sysproxy
+import tun_service
+import yaml
 
 
 class RuntimeTests(unittest.TestCase):
@@ -85,7 +91,73 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), b'new')
         self.assertEqual(path.with_suffix('.log.1').stat().st_size, 5 << 20)
 
-    def test_real_core(self):
+    def test_delay_fallback(self):
+        self.b.core_alive = True
+        with patch.object(self.b, '_test_one', side_effect=[0, 88]) as probe, \
+                patch.object(self.b, '_refresh_proxies') as refresh:
+            self.assertEqual(self.b.test_node_delay('sample')['delay'], 88)
+            self.assertEqual(probe.call_count, 2)
+            refresh.assert_called_once()
+
+    def test_service_mode(self):
+        self.start_local()
+        b = self.b
+        with patch.object(backend, '_is_admin', return_value=False), \
+                patch.object(tun_service, 'status', return_value=0) as status, \
+                patch.object(tun_service, 'start') as start, patch.object(tun_service, 'stop') as stop, \
+                patch.object(tun_service, 'interface', return_value='WLAN'):
+            self.assertFalse(b.set_setting('tun_mode', True)['ok'])
+            status.return_value = tun_service.STOPPED
+            self.assertTrue(b.set_setting('tun_mode', True)['ok'])
+            start.assert_called_once_with(b.settings['mixed_port'], b._proc.pid)
+            cfg = yaml.safe_load(paths.RUNTIME_CONFIG.read_text('utf8'))
+            self.assertFalse(cfg['tun']['enable'])
+            self.assertEqual(cfg['interface-name'], 'WLAN')
+            self.assertFalse(b.manage_tun_service(False)['ok'])
+            self.assertTrue(b.set_setting('tun_mode', False)['ok'])
+            stop.assert_called_once()
+            self.assertNotIn('interface-name', yaml.safe_load(paths.RUNTIME_CONFIG.read_text('utf8')))
+            start.side_effect = OSError('simulated')
+            self.assertFalse(b.set_setting('tun_mode', True)['ok'])
+            self.assertFalse(b.settings['tun_mode'])
+            self.assertTrue(b.core_alive)
+
+    def test_service_install_cancelled(self):
+        with patch.object(tun_service, 'manage', side_effect=OSError('cancelled')):
+            self.assertFalse(self.b.manage_tun_service(True)['ok'])
+            self.assertFalse(self.b.settings['tun_mode'])
+
+    def test_core_checks(self):
+        self.assertRaises(ValueError, core_update.binary, '../bad')
+        self.assertRaises(ValueError, core_update.install, ('v1.2.3', '', '0' * 64), lambda _: b'bad')
+        self.assertGreater(core_update.version('v1.20.0'), core_update.version('v1.9.99'))
+        with patch.object(self.b, '_download_binary', return_value=b'{"tag_name":"v1.20.0","assets":[]}'):
+            self.assertFalse(self.b.check_core_update()['ok'])
+
+    def test_core_switch(self):
+        b = self.b
+        tag = core_update.BUNDLED
+        self.start_local()
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, 'w') as z:
+            z.write(paths.CORE_EXE, 'mihomo.exe')
+        raw = buf.getvalue()
+        release = (tag, 'fixture', hashlib.sha256(raw).hexdigest())
+        with patch.object(core_update, 'BUNDLED', 'v1.0.0'), patch.object(core_update, 'latest', return_value=release), \
+                patch.object(b, '_download_binary', return_value=raw):
+            self.assertTrue(b.check_core_update()['available'])
+            self.assertTrue(b.switch_core(tag)['ok'])
+            self.assertEqual(b._proc.args[0], str(core_update.binary(tag)))
+            self.assertTrue(b.restart_core()['ok'])
+            self.assertTrue(b.switch_core('')['ok'])
+            self.assertEqual(b._proc.args[0], str(paths.CORE_EXE))
+            self.assertFalse(core_update.binary(tag).exists())
+            with patch.object(core_update, 'install'):
+                self.assertFalse(b.switch_core(tag)['ok'])
+                self.assertTrue(b.core_alive)
+                self.assertEqual(b.get_state()['core_tag'], '')
+
+    def start_local(self):
         b = self.b
         with socket.socket() as a, socket.socket() as c:
             for sock, key in [(a, 'mixed_port'), (c, 'controller_port')]:
@@ -95,6 +167,11 @@ class RuntimeTests(unittest.TestCase):
         profile = paths.PROFILES_DIR / 'test.yaml'
         profile.write_text('proxies: [{name: Local, type: direct}]\nrules: ["MATCH,DIRECT"]')
         self.assertEqual(b.start_core(), (True, ''))
+        return profile
+
+    def test_real_core(self):
+        b = self.b
+        profile = self.start_local()
         b._tick()
         self.assertTrue(b.get_state()['core_running'])
         b._proc.kill()

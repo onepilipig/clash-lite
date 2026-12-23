@@ -222,6 +222,7 @@ object Core {
             .put("close_to_tray", true)
             .put("start_hidden", false)
             .put("auto_update", true)
+            .put("core_tag", "")
             .put("simple_rules", false)
             .put("system_proxy", false)
             .put("theme", "light")
@@ -1125,9 +1126,43 @@ object Core {
 
     /** 需在 synchronized(lock) 内调用。返回 null 表示成功，否则返回错误信息。 */
     private fun startCoreLocked(): String? {
+        val tag = settings.optString("core_tag")
+        if (tag.isNotEmpty()) {
+            try {
+                val pack = CorePack.installed(appContext)
+                if (pack?.first == tag && launchCore(pack.second) == null && coreVersion == tag) return null
+            } catch (e: Exception) {
+                Log.w(TAG, "独立内核不可用", e)
+            }
+            settings.put("core_tag", "")
+            saveSettings()
+            Log.w(TAG, "已切回内置内核")
+        }
+        return launchCore(File(appContext.applicationInfo.nativeLibraryDir, "libmihomo.so"))
+    }
+
+    fun checkCoreUpdate(): JSONObject {
+        val current = synchronized(lock) { settings.optString("core_tag") }
+        return CorePack.checkUpdate(appContext, current, ::downloadBinary)
+    }
+
+    fun switchCore(tag: String): JSONObject = synchronized(lock) {
+        if (tag.isNotEmpty() && CorePack.installed(appContext)?.first != tag) {
+            return@synchronized err("请先安装对应版本的内核包")
+        }
+        if (activeItem() == null) return@synchronized err("请先导入订阅以验证内核启动")
+        settings.put("core_tag", tag)
+        retries.reset()
+        val failure = startCoreLocked()
+        if (failure != null) return@synchronized err(failure)
+        if (tag != settings.optString("core_tag")) return@synchronized err("独立内核启动失败，已恢复内置内核")
+        saveSettings()
+        JSONObject().put("ok", true)
+    }
+
+    private fun launchCore(bin: File): String? {
         stopCoreProc()
         wantCore = false
-        val bin = File(appContext.applicationInfo.nativeLibraryDir, "libmihomo.so")
         if (!bin.exists()) return "缺少内核文件"
         ensureControllerPortLocked()
         val err = buildRuntimeConfig()
@@ -1531,6 +1566,8 @@ object Core {
             }
             tr.put("points", pa)
             return JSONObject()
+                .put("core_tag", settings.optString("core_tag"))
+                .put("core_bundled", CorePack.BUNDLED)
                 .put("core_running", running)
                 .put("core_version", if (running) coreVersion else "")
                 .put("mode", st.optString("mode", "rule"))
@@ -1625,9 +1662,9 @@ object Core {
         }
     }
 
-    private fun testOne(name: String): Int {
+    private fun testOne(name: String, url: String = DELAY_URL): Int {
         return try {
-            val q = "timeout=3000&url=${enc(DELAY_URL)}"
+            val q = "timeout=3000&url=${enc(url)}"
             val r = api("GET", "/proxies/${enc(name)}/delay?$q", null, 4500)
             r.optInt("delay", 0)
         } catch (_: Exception) {
@@ -1638,7 +1675,7 @@ object Core {
     fun testNodeDelay(name: String): JSONObject {
         return try {
             if (!coreAlive) return err("内核未运行")
-            val delay = testOne(name)
+            val delay = testOne(name).takeIf { it > 0 } ?: testOne(name, "https://www.cloudflare.com/cdn-cgi/trace")
             refreshProxies()
             JSONObject().put("ok", true).put("delay", delay)
         } catch (e: Exception) {

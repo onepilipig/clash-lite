@@ -87,6 +87,9 @@ class Bridge(private val activity: MainActivity) {
                 Core.setAppProxy(mode, arr)
             }
             "restart_core" -> Core.restartCore()
+            "check_core_update" -> Core.checkCoreUpdate()
+            "download_core" -> CorePack.download(activity, s(0))
+            "switch_core" -> Core.switchCore(s(0))
             "restart_as_admin" -> JSONObject().put("ok", false).put("error", "Android 不适用")
             "open_data_dir" -> Core.openDataDir()
             "win_minimize", "win_maximize", "win_close", "startup", "shutdown" ->

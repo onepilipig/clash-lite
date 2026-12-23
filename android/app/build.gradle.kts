@@ -12,19 +12,41 @@ val keystoreProps = Properties().apply {
 }
 val hasReleaseKeystore = keystorePropsFile.exists() && !keystoreProps.getProperty("storeFile").isNullOrBlank()
 
+val coreOnly = providers.gradleProperty("coreOnly").isPresent
+val coreVersion = providers.gradleProperty("coreVersion").getOrElse("1.19.35")
+if (coreOnly) {
+    require(coreVersion.matches(Regex("""\d{1,3}\.\d{1,3}\.\d{1,3}""")))
+    layout.buildDirectory.set(layout.projectDirectory.dir("build/coreOnly"))
+}
+
 android {
     namespace = "com.clashlite.app"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.clashlite.app"
+        applicationId = if (coreOnly) "com.clashlite.core" else "com.clashlite.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = if (coreOnly) coreVersion.split(".").fold(0) { n, v -> n * 1000 + v.toInt() } else 3
+        versionName = if (coreOnly) coreVersion else "0.1.2"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
+    }
+
+    if (coreOnly) {
+        sourceSets.getByName("main").apply {
+            manifest.srcFile("src/core/AndroidManifest.xml")
+            java.directories.clear()
+            kotlin.directories.clear()
+            assets.directories.clear()
+            res.directories.clear()
+            providers.gradleProperty("coreLibDir").orNull?.let {
+                jniLibs.directories.clear()
+                jniLibs.srcDir(it)
+            }
+        }
+        packaging.jniLibs.excludes += "**/libclashdup.so"
     }
 
     compileOptions {
@@ -69,5 +91,5 @@ android {
 }
 
 dependencies {
-    implementation("org.yaml:snakeyaml:2.2")
+    if (!coreOnly) implementation("org.yaml:snakeyaml:2.2")
 }

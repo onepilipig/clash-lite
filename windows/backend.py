@@ -27,10 +27,13 @@ import yaml
 
 import paths
 import sysproxy
+import core_update
+import tun_service
 
 log = logging.getLogger('clashlite')
 
 DEFAULT_SETTINGS = {
+    'core_tag': '',
     'mixed_port': 7897,
     'controller_port': 9097,
     'secret': '',
@@ -492,6 +495,9 @@ def _rotate_log():
 
 class Backend:
     def __init__(self):
+        self._core_update_lock = threading.Lock()
+        self._relay_if = None
+        self._relay_active = False
         self._window = None
         self._force_close = None
         self._on_status_change = None
@@ -742,7 +748,16 @@ class Backend:
         prof.update({'store-selected': True, 'store-fake-ip': True})
         cfg['profile'] = prof
 
-        if self.settings.get('tun_mode'):
+        if self._relay_if:
+            # Only the protected relay owns TUN. Bind the user's outbound sockets
+            # to the real interface so they cannot loop back through the relay.
+            cfg['interface-name'] = self._relay_if
+            cfg['tun'] = {'enable': False}
+            dns = dict(cfg['dns']) if isinstance(cfg.get('dns'), dict) else {}
+            dns.update({'enable': True, 'enhanced-mode': 'redir-host'})
+            dns.setdefault('nameserver', ['https://223.5.5.5/dns-query', 'https://1.1.1.1/dns-query'])
+            cfg['dns'] = dns
+        elif self.settings.get('tun_mode'):
             cfg['tun'] = {
                 'enable': True,
                 'stack': 'mixed',
@@ -792,6 +807,13 @@ class Backend:
             return ''
 
     def _stop_core_proc(self):
+        if self._relay_active:
+            try:
+                tun_service.stop()
+            except OSError as e:
+                log.warning('TUN 服务停止失败: %s', e)
+            self._relay_active = False
+        self._relay_if = None
         p = self._proc
         self._proc = None
         self._active_conns_map.clear()
@@ -838,16 +860,86 @@ class Backend:
         if changed:
             self._refresh_proxies()
 
+    def check_core_update(self):
+        try:
+            tag, _, _ = core_update.latest(self._download_binary)
+            current = self.settings.get('core_tag') or core_update.BUNDLED
+            return dict(ok=True, version=tag, available=core_update.version(tag) > core_update.version(current))
+        except Exception as e:
+            return dict(ok=False, error=f'检查更新失败：{e}')
+
+    def switch_core(self, tag):
+        if not self._core_update_lock.acquire(False):
+            return dict(ok=False, error='内核正在更新')
+        try:
+            if not isinstance(tag, str):
+                raise ValueError('内核版本无效')
+            old = self.settings.get('core_tag', '')
+            if tag:
+                release = core_update.latest(self._download_binary)
+                if tag != release[0] or core_update.version(tag) <= core_update.version(old or core_update.BUNDLED):
+                    raise ValueError('版本已变更，请重新检查')
+                core_update.install(release, self._download_binary)
+            with self._lock:
+                if self._stop.is_set() or old != self.settings.get('core_tag', ''):
+                    raise ValueError('运行状态已变更，请重试')
+                self.settings['core_tag'] = tag
+                self._crash_count = self._next_restart_at = 0
+                try:
+                    if self._active_item():
+                        ok, err = self._launch_core(core_update.binary(tag))
+                        if not ok or (tag and self.core_version != tag):
+                            raise ValueError(err or '运行版本不符')
+                    self._save_settings()
+                except Exception as e:
+                    self.settings['core_tag'] = old
+                    if self._active_item() and not self.start_core()[0]:
+                        self._give_up()
+                        raise ValueError('切换及恢复均失败，请检查订阅和日志') from e
+                    raise
+                if old and old != tag and core_update.TAG.fullmatch(old):
+                    try:
+                        core_update.binary(old).unlink(missing_ok=True)
+                    except OSError:
+                        log.warning('旧版内核暂时无法删除')
+                return dict(ok=True)
+        except Exception as e:
+            return dict(ok=False, error=f'内核切换失败：{e}')
+        finally:
+            self._core_update_lock.release()
+
     def start_core(self):
+        with self._lock:
+            tag = self.settings.get('core_tag')
+            if tag:
+                try:
+                    if core_update.version(tag) >= core_update.version(core_update.BUNDLED):
+                        ok, err = self._launch_core(core_update.binary(tag))
+                        if ok and self.core_version == tag:
+                            return True, ''
+                        if not ok and self._relay_if:
+                            return False, err
+                except Exception as e:
+                    log.warning('独立内核不可用: %s', e)
+                self.settings['core_tag'] = ''
+                self._save_settings()
+                log.warning('已切回内置内核')
+            return self._launch_core(paths.CORE_EXE)
+
+    def _launch_core(self, exe):
         with self._lock:
             self._stop_core_proc()
             self._want_core = False
-            if not paths.CORE_EXE.exists():
+            if not exe.exists():
                 return False, '缺少内核文件 mihomo.exe'
             if self.settings.get('tun_mode') and not _is_admin():
-                log.warning('TUN 模式需要管理员权限，自动回退为普通模式')
-                self.settings['tun_mode'] = False
-                self._save_settings()
+                if tun_service.status() == tun_service.STOPPED:
+                    try:
+                        self._relay_if = tun_service.interface()
+                    except OSError as e:
+                        return False, f'无法选择出口网卡：{e}'
+                else:
+                    return False, 'TUN 服务未就绪，请检查服务状态'
             self._ensure_controller_port()
             ok, err = self._build_runtime_config()
             if not ok:
@@ -865,7 +957,7 @@ class Backend:
             creation = 0x08000000 if os.name == 'nt' else 0  # CREATE_NO_WINDOW
             try:
                 self._proc = subprocess.Popen(
-                    [str(paths.CORE_EXE), '-d', str(paths.RUNTIME_DIR), '-f', str(paths.RUNTIME_CONFIG)],
+                    [str(exe), '-d', str(paths.RUNTIME_DIR), '-f', str(paths.RUNTIME_CONFIG)],
                     stdout=core_log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                     creationflags=creation, cwd=str(paths.RUNTIME_DIR),
                 )
@@ -891,6 +983,13 @@ class Backend:
                 tail = self._tail_core_log()
                 self._stop_core_proc()
                 return False, '内核启动失败' + (f'：{tail}' if tail else '')
+            if self._relay_if:
+                try:
+                    tun_service.start(self.settings['mixed_port'], self._proc.pid)
+                    self._relay_active = True
+                except OSError as e:
+                    self._stop_core_proc()
+                    return False, f'TUN 服务启动失败：{e}'
             self.core_alive = True
             self._want_core = True
             self._core_started_at = time.monotonic()
@@ -988,6 +1087,12 @@ class Backend:
                     self._want_core = True
                     if self._crash_count >= 5:
                         self._give_up()
+                return
+            if self._relay_active and tun_service.status() != tun_service.RUNNING:
+                log.warning('TUN 服务已停止，恢复普通模式')
+                self.settings['tun_mode'] = False
+                self._save_settings()
+                self.restart_core()
                 return
             if now - self._core_started_at >= 60:
                 self._crash_count = 0
@@ -1092,6 +1197,11 @@ class Backend:
         item = self._active_item()
         if item:
             ok, err = self.start_core()
+            if not ok and self.settings.get('tun_mode'):
+                log.warning('TUN 启动失败，切回普通模式: %s', err)
+                self.settings['tun_mode'] = False
+                self._save_settings()
+                ok, err = self.start_core()
             if not ok:
                 log.error('启动时内核启动失败: %s', err)
             elif self.settings.get('auto_system_proxy'):
@@ -1150,6 +1260,8 @@ class Backend:
             pts = list(self._pts)
             stat = dict(self._stat)
         return {
+            'core_tag': st.get('core_tag', ''),
+            'core_bundled': core_update.BUNDLED,
             'core_running': running,
             'core_version': self.core_version if running else '',
             'mode': mode,
@@ -1157,6 +1269,7 @@ class Backend:
             'mixed_port': int(st.get('mixed_port', 7897)),
             'controller_port': int(st.get('controller_port', 9097)),
             'is_admin': _is_admin(),
+            'tun_service': tun_service.status(),
             'profile': profile,
             'current_node': cur,
             'traffic': {
@@ -1221,9 +1334,9 @@ class Backend:
         except Exception as e:
             return {'ok': False, 'error': f'切换失败: {e}'}
 
-    def _test_one(self, name):
+    def _test_one(self, name, url=DELAY_URL):
         try:
-            q = urllib.parse.urlencode({'timeout': 3000, 'url': DELAY_URL})
+            q = urllib.parse.urlencode({'timeout': 3000, 'url': url})
             r = self._api('GET', f'/proxies/{urllib.parse.quote(name, safe="")}/delay?{q}', timeout=4.5)
             d = r.get('delay')
             return int(d) if d else 0
@@ -1234,7 +1347,7 @@ class Backend:
         try:
             if not self.core_alive:
                 return {'ok': False, 'error': '内核未运行'}
-            delay = self._test_one(str(name))
+            delay = self._test_one(str(name)) or self._test_one(str(name), 'https://www.cloudflare.com/cdn-cgi/trace')
             self._refresh_proxies()
             return {'ok': True, 'delay': delay}
         except Exception as e:
@@ -1408,6 +1521,8 @@ class Backend:
                 cur = url
                 hops = 0
                 while True:
+                    if urllib.parse.urlsplit(cur).scheme != 'https':
+                        raise ValueError('更新只允许 HTTPS')
                     req = urllib.request.Request(cur, headers={'User-Agent': 'clash.meta (clash-lite/0.1)', 'Accept': '*/*'})
                     try:
                         r = opener.open(req, timeout=30)
@@ -1565,8 +1680,11 @@ class Backend:
             if key == 'auto_start':
                 if not sysproxy.set_autostart(value, self._autostart_command()):
                     return {'ok': False, 'error': '写入开机启动项失败'}
-            if key == 'tun_mode' and value and not _is_admin():
-                return {'ok': False, 'error': '开启 TUN 虚拟网卡需要管理员权限', 'need_admin': True}
+            if key == 'tun_mode' and value:
+                if not self._active_item():
+                    return {'ok': False, 'error': '请先导入订阅'}
+                if not _is_admin() and tun_service.status() != tun_service.STOPPED:
+                    return {'ok': False, 'error': '请先安装 Windows 服务，或以管理员身份运行'}
             old = self.settings.get(key)
             self.settings[key] = value
             self._save_settings()
@@ -1578,14 +1696,25 @@ class Backend:
                     self.reload_core()
                     return {'ok': False, 'error': err}
             elif key in ('allow_lan', 'tun_mode') and self._active_item():
-                r = self.restart_core()
-                if not r.get('ok'):
+                # Port stays the same. Keep the system proxy intact during rollback.
+                self._crash_count = self._next_restart_at = 0
+                ok, err = self.start_core()
+                if not ok:
                     self.settings[key] = old
                     self._save_settings()
                     self.restart_core()
-                    return r
+                    return dict(ok=False, error=err)
             self._notify_tray()
             return {'ok': True}
+
+    def manage_tun_service(self, install):
+        if self.settings.get('tun_mode'):
+            return dict(ok=False, error='请先关闭 TUN')
+        try:
+            tun_service.manage(bool(install))
+            return dict(ok=True)
+        except OSError as e:
+            return dict(ok=False, error=str(e))
 
     def restart_as_admin(self):
         """以管理员身份重新拉起当前程序（用于开启 Windows TUN 模式）。"""

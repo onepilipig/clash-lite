@@ -1,0 +1,116 @@
+"""Demand-start TUN service. Only installation/removal requires UAC."""
+import ctypes as c
+from ctypes import wintypes as w
+import os
+import re
+import socket
+import subprocess
+import time
+from contextlib import contextmanager
+
+import paths
+
+NAME = 'ClashLiteTun'
+STOPPED, RUNNING = 1, 4
+scm = c.WinDLL('advapi32', use_last_error=True)
+scm.OpenSCManagerW.restype = scm.OpenServiceW.restype = c.c_void_p
+
+
+@contextmanager
+def _service(access=0):
+    manager = c.c_void_p(scm.OpenSCManagerW(None, None, 1))
+    if not manager:
+        raise c.WinError(c.get_last_error())
+    handle = c.c_void_p(scm.OpenServiceW(manager, NAME, 4 | access))
+    try:
+        if not handle:
+            raise c.WinError(c.get_last_error())
+        yield handle
+    finally:
+        if handle:
+            scm.CloseServiceHandle(handle)
+        scm.CloseServiceHandle(manager)
+
+
+def _state(handle):
+    info = (w.DWORD * 7)()
+    if not scm.QueryServiceStatus(handle, info):
+        raise c.WinError(c.get_last_error())
+    return info[1]
+
+
+def status():
+    try:
+        with _service() as h:
+            return _state(h)
+    except OSError as e:
+        return 0 if e.winerror == 1060 else -1
+
+
+def _wait(handle, expected):
+    for _ in range(120):
+        state = _state(handle)
+        if state == expected:
+            return
+        if expected == RUNNING and state == STOPPED:
+            raise OSError('虚拟网卡启动失败，请检查其他 VPN 是否占用网卡')
+        time.sleep(.1)
+    raise OSError('等待 Windows 服务超时')
+
+
+def start(port, pid):
+    # Confirm the relay can use SOCKS before changing any routes.
+    with socket.create_connection(('127.0.0.1', port), timeout=2) as conn:
+        conn.sendall(b'\x05\x01\x00')
+        with conn.makefile('rb') as stream:
+            if stream.read(2) != b'\x05\x00':
+                raise OSError('本地 SOCKS 代理未就绪，服务模式需要本机免认证')
+    with _service(0x10) as h:
+        args = (c.c_wchar_p * 3)(str(port), str(os.getpid()), str(pid))
+        if not scm.StartServiceW(h, len(args), args):
+            raise c.WinError(c.get_last_error())
+        _wait(h, RUNNING)
+
+
+def stop():
+    with _service(0x20) as h:
+        if _state(h) == RUNNING and not scm.ControlService(h, 1, (w.DWORD * 7)()):
+            if c.get_last_error() != 1062:
+                raise c.WinError(c.get_last_error())
+        _wait(h, STOPPED)
+
+
+def interface():
+    # Resolve the physical egress before the virtual adapter installs routes.
+    api = c.windll.iphlpapi
+    index, luid, alias = w.DWORD(), c.c_ulonglong(), c.create_unicode_buffer(257)
+    for rc in (lambda: api.GetBestInterface(0x01010101, c.byref(index)),
+               lambda: api.ConvertInterfaceIndexToLuid(index, c.byref(luid)),
+               lambda: api.ConvertInterfaceLuidToAlias(c.byref(luid), alias, len(alias))):
+        err = rc()
+        if err:
+            raise c.WinError(err)
+    if not alias.value or alias.value == NAME:
+        raise OSError('找不到可用的出口网卡')
+    return alias.value
+
+
+def manage(install):
+    args = 'lite-remove'
+    if install:
+        whoami = os.path.join(os.environ['SystemRoot'], 'System32', 'whoami.exe')
+        raw = subprocess.check_output([whoami, '/user', '/fo', 'csv', '/nh'], creationflags=0x08000000)
+        sid = re.search(rb'S-1-[0-9-]+', raw)
+        if not sid:
+            raise OSError('无法识别 Windows 用户')
+        args = 'lite-install ' + sid[0].decode('ascii')
+    # Always use the bundled installer, never a downloaded or user-selected core.
+    shell = c.windll.shell32.ShellExecuteW
+    shell.restype = c.c_void_p
+    if (shell(None, 'runas', str(paths.CORE_EXE), args, str(paths.CORE_EXE.parent), 0) or 0) <= 32:
+        raise OSError('未获得管理员授权')
+    for _ in range(60):
+        if status() == (STOPPED if install else 0):
+            return
+        time.sleep(.2)
+    raise OSError('服务操作未完成，请检查权限或是否有同名服务')

@@ -394,6 +394,10 @@ function enterOverview(c) {
     const b = e.target.closest('[data-mode]');
     if (b) setMode(b.getAttribute('data-mode'));
   });
+  document.getElementById('cnMeta').onclick = e => {
+    const target = e.target.closest('[data-test-node]');
+    if (target) testSingleNode(target.dataset.testNode);
+  };
   document.getElementById('cnList').addEventListener('click', e => {
     const r = e.target.closest('[data-name]');
     if (!r || r.disabled) return;
@@ -452,7 +456,9 @@ function paintOverview() {
   if (cn) {
     cnGroup.textContent = (cn.group === 'GLOBAL' ? '全局出口' : cn.group) + ' · ' + groupTypeLabel(grp ? grp.type : 'selector');
     cnName.innerHTML = '<span class="tag">' + esc(regionOf(cn.name)) + '</span><span class="txt">' + esc(cn.name) + '</span>';
-    cnMeta.innerHTML = latBadge(cn.delay) + '<span class="mut">' + esc(cn.type || '') + '</span>';
+    const pending = !!S.testingNode[cn.name];
+    cnMeta.innerHTML = latBadge(cn.delay, pending, cn.name) +
+      (pending ? '' : '<button class="btn sm" data-test-node="' + esc(cn.name) + '">重测</button>') + '<span class="mut">' + esc(cn.type || '') + '</span>';
   } else {
     cnGroup.textContent = '—';
     cnName.textContent = st.profile ? '尚未选择节点' : '尚未导入订阅';
@@ -464,11 +470,13 @@ function paintOverview() {
   if (grp && grp.items) {
     const others = grp.items.filter(it => !it.selected && it.delay != null && it.delay > 0 && it.delay < 110);
     const rest = grp.items.filter(it => !it.selected && !others.includes(it) && it.delay != null && it.delay > 0);
-    const picks = others.concat(rest).slice(0, 3);
+    const untested = grp.items.filter(it => !it.selected && it.delay == null);
+    const picks = others.concat(rest, untested).slice(0, 3);
     const disAttr = grp.selectable ? '' : ' disabled';
     list.innerHTML = picks.map(it =>
       '<button class="cn-row" data-group="' + esc(grp.name) + '" data-name="' + esc(it.name) + '"' + disAttr + '><span class="tag">' + esc(regionOf(it.name)) + '</span><span class="nm">' + esc(it.name) + '</span>' + latBadge(it.delay) + '</button>'
     ).join('');
+    if (!picks.length && grp.items.length > 1) list.innerHTML = '<div class="mut">暂无可用备选节点，可前往节点页重新测速</div>';
     document.getElementById('cnFoot').textContent = '共 ' + grp.items.length + ' 个节点 · ' + (grp.selectable ? '点击快速切换' : '该分组由内核自动选择');
   } else {
     list.innerHTML = '';
@@ -752,18 +760,22 @@ function paintNodesGrid() {
   }
 }
 
-async function testSingleNode(name) {
+let lastProbe = 0;
+async function testSingleNode(name, quiet = false) {
   if (!name || S.testingNode[name]) return;
   S.testingNode[name] = true;
-  paintNodesGrid();
+  lastProbe = Date.now();
+  if (S.page === 'overview') paintOverview();
+  else paintNodesGrid();
   try {
     const r = await Bridge.call('test_node_delay', name);
-    if (r && r.ok === false) toast(r.error || '测速失败', true);
+    if (!quiet && r && !r.ok) toast(r.error || '测速失败', true);
+    if (!quiet && r && r.ok && !r.delay) toast('测速仍超时，可换节点或稍后重试', true);
     await loadProxies();
   } catch (e) {
-    toast(e && e.message ? e.message : String(e), true);
+    if (!quiet) toast(e.message || String(e), true);
   } finally {
-    S.testingNode[name] = false;
+    delete S.testingNode[name];
     if (S.page === 'nodes') paintNodesGrid();
     await refreshState();
   }
@@ -1353,14 +1365,23 @@ function paintSettings(c) {
   const st = S.state;
   if (!st) { c.innerHTML = '<div class="page"><div class="card"><div class="empty">加载中…</div></div></div>'; return; }
   const s = st.settings || {};
+  const update = S.coreUpdate || {};
+  const coreLabel = st.core_tag ? '独立版 ' + st.core_tag : '内置版 ' + (st.core_bundled || '—');
+  const coreAction = S.coreBusy || (update.url ? '下载内核包' : update.tag ? '切换内核' : '检查更新');
   const listenHost = s.allow_lan ? '0.0.0.0' : '127.0.0.1';
   const curTheme = s.theme || 'light';
 
+  const installed = st.tun_service > 0;
   const tunRow = IS_AND ? '' :
-    '<div class="srow"><div><b>TUN 虚拟网卡模式</b><div class="sb">接管不支持系统代理的应用（游戏、终端、WSL、UDP），需管理员权限' + (st.is_admin ? ' · 当前已具备权限' : '') + '</div></div>' +
+    '<div class="srow"><div><b>Windows 服务模式</b><div class="sb">' +
+      (st.tun_service === -1 ? '服务不可访问，请检查当前账户权限' : installed ?
+        (st.tun_service === 4 ? '运行中' : '已安装，开启 TUN 时启动') : '首次安装需管理员授权，之后无需提权重启') +
+      '</div></div><button class="btn sm" id="tunService"' + (s.tun_mode || S.serviceBusy ? ' disabled' : '') + '>' +
+      (S.serviceBusy ? '处理中…' : installed ? '卸载服务' : '安装服务') + '</button></div>' +
+    '<div class="srow"><div><b>TUN 虚拟网卡模式</b><div class="sb">接管终端、UDP 等未使用系统代理的流量</div></div>' +
       '<div style="display:flex;gap:8px;align-items:center">' +
-        (!st.is_admin ? '<button class="btn sm" id="btnAdmin">提权重启</button>' : '') +
-        '<button class="switch' + (s.tun_mode ? ' on' : '') + '" id="swTun"><i></i></button>' +
+        (!st.is_admin && !installed ? '<button class="btn sm" id="btnAdmin">提权重启</button>' : '') +
+        '<button class="switch' + (s.tun_mode ? ' on' : '') + '" id="swTun"' + (S.serviceBusy ? ' disabled' : '') + '><i></i></button>' +
       '</div></div>';
 
   const startCard = IS_AND ? '' :
@@ -1414,6 +1435,11 @@ function paintSettings(c) {
           '</div></div>' +
         '<div class="srow"><div><b>mihomo 内核</b><div class="sb" id="coreInfo">' + (st.core_running ? '运行中' : '未运行') + ' · ' + esc(st.core_version || '—') + (st.controller_port ? ' · 控制端口 ' + esc(st.controller_port) : '') + '</div></div>' +
           '<div style="display:flex;gap:8px"><button class="btn" id="restartCore">重启内核</button></div></div>' +
+        '<div class="srow"><div><b>内核更新</b><div class="sb">' + esc(coreLabel) + '</div><div class="sb">' +
+          esc(update.note || (IS_AND ? '安装同签名内核包后，检查并切换' : '从 GitHub 获取 mihomo 官方稳定版')) + '</div></div>' +
+          '<div style="display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px"><button class="btn sm" id="coreUpdate"' +
+          (S.coreBusy ? ' disabled' : '') + '>' + coreAction + '</button>' +
+          (st.core_tag ? '<button class="btn sm" id="coreReset"' + (S.coreBusy ? ' disabled' : '') + '>恢复内置</button>' : '') + '</div></div>' +
         '<div class="srow"><div><b>Geo 规则数据库</b><div class="sb">支持 GEOIP / GEOSITE 现代分流规则，更新时自动走本地代理</div>' + (geoPills ? '<div class="geo-pills">' + geoPills + '</div>' : '') + '</div>' +
           '<button class="btn' + (S.updatingGeo ? ' spin' : '') + '" id="updateGeo"' + (S.updatingGeo ? ' disabled' : '') + '>' + I.refresh + (S.updatingGeo ? '更新中…' : '更新 Geo') + '</button></div>' +
         '<div class="srow"><div><b>数据目录</b><div class="sb">配置文件、日志与运行缓存</div></div>' +
@@ -1421,7 +1447,7 @@ function paintSettings(c) {
       '</div>' +
       '<div class="card">' +
         '<div class="card-h"><h3>关于</h3></div>' +
-        '<div class="srow"><div><b>Clash Lite</b><div class="sb">v0.1 · 双端共用轻量界面</div></div><span class="val">' + (IS_AND ? 'Android 版' : 'Windows 桌面版') + '</span></div>' +
+        '<div class="srow"><div><b>Clash Lite</b><div class="sb">v0.1.2 · 双端共用轻量界面</div></div><span class="val">' + (IS_AND ? 'Android 版' : 'Windows 桌面版') + '</span></div>' +
         '<div class="srow"><div><b>配置文件位置</b><div class="sb">订阅与设置都保存在数据目录，可整体备份迁移</div></div></div>' +
       '</div>' +
     '</div></div>';
@@ -1450,7 +1476,6 @@ function paintSettings(c) {
       if (r) {
         if (r.ok) {
           if (key === 'simple_rules') toast(!cur ? '极简规则已开启，规则已精简为 7 条' : '已恢复订阅原规则');
-          if (key === 'tun_mode') toast(!cur ? 'TUN 虚拟网卡模式已开启' : 'TUN 虚拟网卡模式已关闭');
           if (key === 'url_scheme') toast(!cur ? '已关联 clash:// 一键导入协议' : '已取消 clash:// 协议关联');
           await refreshState(); paintSettings(c);
         } else toast(r.error || '设置失败', true);
@@ -1458,7 +1483,15 @@ function paintSettings(c) {
     };
   };
   bindSw('swLan', 'allow_lan');
-  bindSw('swTun', 'tun_mode');
+  const tun = document.getElementById('swTun');
+  if (tun) tun.onclick = async () => {
+    if (tun.disabled) return;
+    tun.disabled = true;
+    const r = await act(() => Bridge.call('set_setting', 'tun_mode', !s.tun_mode));
+    if (r) toast(r.ok ? (s.tun_mode ? 'TUN 已关闭' : 'TUN 已开启') : r.error, !r.ok);
+    await refreshState();
+    if (S.page === 'settings') paintSettings(c);
+  };
   bindSw('swAutoStart', 'auto_start');
   bindSw('swAutoSys', 'auto_system_proxy');
   bindSw('swStartHidden', 'start_hidden');
@@ -1485,6 +1518,21 @@ function paintSettings(c) {
     };
   }
 
+  const service = document.getElementById('tunService');
+  if (service) service.onclick = async () => {
+    if (S.serviceBusy) return;
+    S.serviceBusy = true;
+    paintSettings(c);
+    try {
+      const r = await act(() => Bridge.call('manage_tun_service', !installed));
+      if (r && r.ok) toast(installed ? '服务已卸载' : '服务已安装，现在可以开启 TUN');
+      else if (r) toast(r.error, true);
+      await refreshState();
+    } finally {
+      S.serviceBusy = false;
+      if (S.page === 'settings') paintSettings(c);
+    }
+  };
   const btnAdmin = document.getElementById('btnAdmin');
   if (btnAdmin) {
     btnAdmin.onclick = async () => {
@@ -1493,6 +1541,41 @@ function paintSettings(c) {
     };
   }
 
+  async function changeCore(reset) {
+    if (S.coreBusy) return;
+    const switching = reset || update.tag;
+    S.coreBusy = switching ? '切换中…' : update.url ? '打开中…' : '检查中…';
+    paintSettings(c);
+    try {
+      if (switching) {
+        const r = await Bridge.call('switch_core', reset ? '' : update.tag);
+        if (!r.ok) throw new Error(r.error);
+        S.coreUpdate = {};
+        toast(reset ? '已恢复内置内核' : '已切换到 ' + update.tag);
+        await refreshState();
+        await loadProxies();
+      } else if (update.url) {
+        await Bridge.call('download_core', update.url);
+        S.coreUpdate = {note: '安装完成后返回，点击检查更新'};
+      } else {
+        const r = await Bridge.call('check_core_update');
+        if (!r.ok) throw new Error(r.error);
+        const tag = IS_AND ? r.installed !== st.core_tag && r.installed : r.available && r.version;
+        S.coreUpdate = tag ? {tag, note: tag + ' 可用，切换会短暂断开连接'} :
+          r.url ? {url: r.url, note: r.version + ' 可用，下载后请安装'} :
+          {note: IS_AND ? '暂无更新的独立内核包' : '已是最新稳定版'};
+      }
+    } catch (e) {
+      S.coreUpdate = {note: e.message || '操作失败，请重试'};
+      await refreshState();
+    } finally {
+      S.coreBusy = '';
+      if (S.page === 'settings') paintSettings(c);
+    }
+  }
+  document.getElementById('coreUpdate').onclick = () => changeCore(false);
+  const reset = document.getElementById('coreReset');
+  if (reset) reset.onclick = () => changeCore(true);
   document.getElementById('restartCore').onclick = async () => {
     const b = document.getElementById('restartCore');
     b.disabled = true; b.textContent = '重启中…';
@@ -1610,6 +1693,10 @@ async function refreshState() {
     paintSide();
     if (S.page === 'overview') paintOverview();
     if (S.page === 'settings' && document.getElementById('restartCore')) {
+      const tun = document.getElementById('swTun');
+      if (tun && !tun.disabled && tun.classList.contains('on') !== !!st.settings.tun_mode) {
+        paintSettings(document.getElementById('content'));
+      }
       const ci = document.getElementById('coreInfo');
       if (ci) ci.textContent = (st.core_running ? '运行中' : '未运行') + ' · ' + (st.core_version || '—') + (st.controller_port ? ' · 控制端口 ' + st.controller_port : '');
     }
@@ -1627,6 +1714,10 @@ function startLive() {
         if (S.page === 'nodes') paintNodesShell();
         if (S.page === 'overview') paintOverview();
       }
+      const cn = S.state && S.state.current_node;
+      if (S.page === 'overview' && S.state?.core_running && cn && !cn.delay &&
+          !S.testing[cn.group] && !['DIRECT', 'REJECT', 'REJECT-DROP'].includes(cn.name) &&
+          Date.now() - lastProbe >= 30000) testSingleNode(cn.name, true);
       if (S.page === 'conns') await refreshConns();
       if (S.page === 'logs') await refreshLogs(false);
     } finally {
