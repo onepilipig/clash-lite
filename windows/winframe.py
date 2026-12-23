@@ -1,5 +1,5 @@
 """无边框窗口增强：给 pywebview 的 WinForms 窗口挂上 WS_THICKFRAME + WndProc，
-实现原生边缘缩放、标题栏拖拽、双击最大化/还原与贴边（Windows 10/11）。"""
+实现原生边缘缩放、标题栏拖拽、双击最大化/还原、贴边与跨屏 DPI 适配（Windows 10/11）。"""
 import ctypes
 import logging
 from ctypes import wintypes
@@ -42,9 +42,11 @@ SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
 SWP_FRAMECHANGED = 0x0020
 
+WM_NCDESTROY = 0x0082
 WM_NCCALCSIZE = 0x0083
 WM_NCHITTEST = 0x0084
 WM_GETMINMAXINFO = 0x0024
+WM_DPICHANGED = 0x02E0
 
 MONITOR_DEFAULTTONEAREST = 2
 
@@ -93,16 +95,16 @@ class _MINMAXINFO(ctypes.Structure):
 
 
 class _Frame:
-    def __init__(self, hwnd, title_h_px=TITLE_BAR_PX, buttons_w_px=BUTTONS_ZONE_PX):
+    def __init__(self, uid, hwnd, title_h_px=TITLE_BAR_PX, buttons_w_px=BUTTONS_ZONE_PX):
+        self.uid = uid
         self.hwnd = hwnd
+        self._title_h_px = title_h_px
+        self._buttons_w_px = buttons_w_px
         try:
             dpi = user32.GetDpiForWindow(hwnd) or 96
         except Exception:
             dpi = 96
-        self.scale = max(1.0, dpi / 96.0)
-        self.border = max(4, int(round(6 * self.scale)))
-        self.title_h = int(round(title_h_px * self.scale))
-        self.buttons_w = int(round(buttons_w_px * self.scale))
+        self._update_metrics(dpi)
         self._prev = user32.GetWindowLongPtrW(hwnd, GWLP_WNDPROC)
         self._proc = _WNDPROC(self._wndproc)
         user32.SetWindowLongPtrW(hwnd, GWLP_WNDPROC, ctypes.cast(self._proc, ctypes.c_void_p))
@@ -111,6 +113,12 @@ class _Frame:
         user32.SetWindowLongPtrW(hwnd, GWL_STYLE, style)
         user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0,
                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE)
+
+    def _update_metrics(self, dpi):
+        self.scale = max(1.0, float(dpi or 96) / 96.0)
+        self.border = max(4, int(round(6 * self.scale)))
+        self.title_h = int(round(self._title_h_px * self.scale))
+        self.buttons_w = int(round(self._buttons_w_px * self.scale))
 
     def _wndproc(self, hwnd, msg, wparam, lparam):
         try:
@@ -121,6 +129,22 @@ class _Frame:
                     return 0
             if msg == WM_NCHITTEST:
                 return self._hit_test(lparam)
+            if msg == WM_DPICHANGED:
+                new_dpi = (wparam & 0xFFFF) or 96
+                self._update_metrics(new_dpi)
+                if lparam:
+                    rc = ctypes.cast(lparam, ctypes.POINTER(wintypes.RECT)).contents
+                    user32.SetWindowPos(
+                        hwnd, 0,
+                        rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    )
+            if msg == WM_NCDESTROY:
+                prev = self._prev
+                if prev:
+                    user32.SetWindowLongPtrW(hwnd, GWLP_WNDPROC, prev)
+                _FRAMES.pop(self.uid, None)
+                return user32.CallWindowProcW(prev, hwnd, msg, wparam, lparam)
         except Exception as e:
             log.debug('wndproc 异常: %s', e)
         return user32.CallWindowProcW(self._prev, hwnd, msg, wparam, lparam)
@@ -187,7 +211,7 @@ def attach(window, title_h_px=TITLE_BAR_PX, buttons_w_px=BUTTONS_ZONE_PX):
             log.warning('winframe: 未找到 WinForms 窗体')
             return
         hwnd = int(form.Handle.ToInt64())
-        _FRAMES[window.uid] = _Frame(hwnd, title_h_px, buttons_w_px)
+        _FRAMES[window.uid] = _Frame(window.uid, hwnd, title_h_px, buttons_w_px)
         log.info('winframe 已挂载 (hwnd=%s)', hwnd)
     except Exception as e:
         log.warning('winframe 挂载失败: %s', e)

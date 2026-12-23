@@ -13,8 +13,8 @@ const I = {
   sub: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9.6 14.4l4.8-4.8"/><path d="M11 6.9 12.7 5.2a4 4 0 0 1 5.6 5.6L16.6 12.5"/><path d="M13 17.1l-1.7 1.7a4 4 0 0 1-5.6-5.6l1.7-1.7"/></svg>',
   conn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2.8 12h4l2.5-6.2 5.2 12.4 2.7-6.2h4"/></svg>',
   rules: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.3 19 5.8v5.7c0 4.7-3 7.9-7 9-4-1.1-7-4.3-7-9V5.8z"/><path d="m8.8 12 2.3 2.3 4.3-4.5"/></svg>',
+  logs: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6h14M5 11h14M5 16h9"/><circle cx="18" cy="17" r="2.2"/></svg>',
   gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7.5h9.5"/><circle cx="16.8" cy="7.5" r="2.1"/><path d="M20 16.5h-9.5"/><circle cx="7.2" cy="16.5" r="2.1"/></svg>',
-  power: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.2v8.4"/><path d="M6.6 6.9a8 8 0 1 0 10.8 0"/></svg>',
   search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.4"/><path d="m15.8 15.8 4.4 4.4"/></svg>',
   refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11.5A8 8 0 0 0 5.6 7L4 8.6"/><path d="M4 4v4.6h4.6"/><path d="M4 12.5A8 8 0 0 0 18.4 17l1.6-1.6"/><path d="M20 20v-4.6h-4.6"/></svg>',
   check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.6 4.4 4.4L19 7.4"/></svg>',
@@ -28,22 +28,61 @@ const I = {
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
-const REGION = { Japan: 'JP', HongKong: 'HK', Singapore: 'SG', UnitedStates: 'US', Australia: 'AU', Germany: 'DE', Estonia: 'EE', Taiwan: 'TW', Korea: 'KR', UnitedKingdom: 'UK', France: 'FR', Canada: 'CA', Netherlands: 'NL', Russia: 'RU', India: 'IN', Philippines: 'PH', Thailand: 'TH', Vietnam: 'VN', Turkey: 'TR', Brazil: 'BR', Argentina: 'AR' };
-const REGION_SHORT = { HK: 'HK', JP: 'JP', US: 'US', SG: 'SG', TW: 'TW', KR: 'KR', UK: 'UK', GB: 'UK', DE: 'DE', FR: 'FR', CA: 'CA', NL: 'NL', RU: 'RU', IN: 'IN', PH: 'PH', TH: 'TH', VN: 'VN', TR: 'TR', BR: 'BR', AR: 'AR', AU: 'AU', EE: 'EE' };
+
+const REGION_ZH = [
+  ['香港', 'HK'], ['台湾', 'TW'], ['臺灣', 'TW'], ['日本', 'JP'], ['东京', 'JP'], ['大阪', 'JP'],
+  ['新加坡', 'SG'], ['狮城', 'SG'], ['美国', 'US'], ['洛杉矶', 'US'], ['圣何塞', 'US'], ['西雅图', 'US'], ['纽约', 'US'],
+  ['韩国', 'KR'], ['首尔', 'KR'], ['英国', 'UK'], ['伦敦', 'UK'], ['德国', 'DE'], ['法兰克福', 'DE'],
+  ['法国', 'FR'], ['巴黎', 'FR'], ['加拿大', 'CA'], ['多伦多', 'CA'], ['温哥华', 'CA'],
+  ['澳大利亚', 'AU'], ['澳洲', 'AU'], ['悉尼', 'AU'], ['荷兰', 'NL'], ['阿姆斯特丹', 'NL'],
+  ['俄罗斯', 'RU'], ['莫斯科', 'RU'], ['印度', 'IN'], ['土耳其', 'TR'], ['巴西', 'BR'],
+  ['阿根廷', 'AR'], ['越南', 'VN'], ['泰国', 'TH'], ['菲律宾', 'PH'], ['马来西亚', 'MY'],
+  ['爱尔兰', 'IE'], ['瑞士', 'CH'], ['瑞典', 'SE'], ['芬兰', 'FI'], ['波兰', 'PL'],
+  ['意大利', 'IT'], ['西班牙', 'ES'], ['爱沙尼亚', 'EE'], ['澳门', 'MO'], ['澳門', 'MO']
+];
+const REGION_EN = {
+  japan: 'JP', hongkong: 'HK', singapore: 'SG', unitedstates: 'US', america: 'US', australia: 'AU',
+  germany: 'DE', estonia: 'EE', taiwan: 'TW', korea: 'KR', unitedkingdom: 'UK', britain: 'UK',
+  france: 'FR', canada: 'CA', netherlands: 'NL', russia: 'RU', india: 'IN', philippines: 'PH',
+  thailand: 'TH', vietnam: 'VN', turkey: 'TR', brazil: 'BR', argentina: 'AR', malaysia: 'MY',
+  ireland: 'IE', switzerland: 'CH', sweden: 'SE', finland: 'FI', poland: 'PL', italy: 'IT', spain: 'ES'
+};
+const REGION_CODE = new Set(['HK', 'TW', 'JP', 'SG', 'US', 'KR', 'UK', 'GB', 'DE', 'FR', 'CA', 'AU', 'NL', 'RU', 'IN', 'PH', 'TH', 'VN', 'TR', 'BR', 'AR', 'EE', 'MY', 'IE', 'CH', 'SE', 'FI', 'PL', 'IT', 'ES', 'MO']);
+
 function regionOf(name) {
-  const s = String(name || '').replace(/^[\u{1F1E6}-\u{1F1FF}\s]+/u, '');
-  const m = /^([A-Za-z]+)[-_ ]/.exec(s);
-  if (!m) return '··';
-  const full = m[1][0].toUpperCase() + m[1].slice(1).toLowerCase();
-  return REGION[full] || REGION_SHORT[m[1].toUpperCase()] || '··';
+  const raw = String(name || '');
+  // 1. 识别国旗 Emoji (两个 Regional Indicator 码点)
+  const flag = /([\u{1F1E6}-\u{1F1FF}])([\u{1F1E6}-\u{1F1FF}])/u.exec(raw);
+  if (flag) {
+    const a = String.fromCharCode(65 + flag[1].codePointAt(0) - 0x1F1E6);
+    const b = String.fromCharCode(65 + flag[2].codePointAt(0) - 0x1F1E6);
+    const code = a + b;
+    return code === 'GB' ? 'UK' : code;
+  }
+  // 2. 识别中文地区关键词
+  for (let i = 0; i < REGION_ZH.length; i++) {
+    if (raw.includes(REGION_ZH[i][0])) return REGION_ZH[i][1];
+  }
+  // 3. 识别英文全称或二字码
+  const tokens = raw.split(/[^A-Za-z]+/).filter(Boolean);
+  for (const t of tokens) {
+    const low = t.toLowerCase();
+    if (REGION_EN[low]) return REGION_EN[low];
+    const up = t.toUpperCase();
+    if (REGION_CODE.has(up)) return up === 'GB' ? 'UK' : up;
+  }
+  return '··';
 }
+
 /* delay: null = 未测速, 0 = 超时, >0 = 毫秒 */
-function latBadge(delay, pending) {
+function latBadge(delay, pending, testName) {
+  const attr = testName ? ' data-test-node="' + esc(testName) + '" title="点击单独测速"' : '';
+  const extra = testName ? ' clickable' : '';
   if (pending) return '<span class="lat none">测速中</span>';
-  if (delay === null || delay === undefined) return '<span class="lat none">未测速</span>';
-  if (delay === 0) return '<span class="lat bad">超时</span>';
+  if (delay === null || delay === undefined) return '<span class="lat none' + extra + '"' + attr + '>未测速</span>';
+  if (delay === 0) return '<span class="lat bad' + extra + '"' + attr + '>超时</span>';
   const cls = delay < 100 ? 'ok' : (delay < 200 ? 'warn' : 'bad');
-  return '<span class="lat ' + cls + '">' + Math.round(delay) + ' ms</span>';
+  return '<span class="lat ' + cls + extra + '"' + attr + '>' + Math.round(delay) + ' ms</span>';
 }
 function fmtBytes(n) {
   if (n == null || isNaN(n)) return '0 B';
@@ -64,6 +103,12 @@ function fmtTime(ts) {
   const p = n => String(n).padStart(2, '0');
   return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
 }
+function fmtDate(ts) {
+  if (!ts) return '长期有效';
+  const d = new Date(ts * 1000);
+  const p = n => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+}
 function fmtDur(startIso) {
   const t = Date.parse(startIso);
   if (isNaN(t)) return '—';
@@ -72,10 +117,23 @@ function fmtDur(startIso) {
   const p = n => String(n).padStart(2, '0');
   return (h ? p(h) + ':' : '') + p(m) + ':' + p(ss);
 }
+function renderUserinfo(ui) {
+  if (!ui || (!ui.total && !ui.upload && !ui.download && !ui.expire)) return '';
+  const used = (ui.upload || 0) + (ui.download || 0);
+  const total = ui.total || 0;
+  const pct = total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0;
+  const barCls = pct >= 90 ? ' bad' : (pct >= 75 ? ' warn' : '');
+  const leftTxt = total > 0 ? ('已用 ' + fmtBytes(used) + ' / ' + fmtBytes(total) + ' (' + pct + '%)') : ('已用 ' + fmtBytes(used));
+  const expTxt = ui.expire ? ('到期 ' + fmtDate(ui.expire)) : '';
+  return '<div class="uinfo">' +
+    '<div class="uinfo-top"><span>' + esc(leftTxt) + '</span><span>' + esc(expTxt) + '</span></div>' +
+    (total > 0 ? '<div class="ubar"><div class="ubar-fill' + barCls + '" style="width:' + pct + '%"></div></div>' : '') +
+  '</div>';
+}
+
 const MODE_LABEL = { rule: '规则模式', global: '全局模式', direct: '直连模式' };
 const GROUP_TYPE_LABEL = { selector: '手动选择', select: '手动选择', urltest: '自动选择', fallback: '故障转移', loadbalance: '负载均衡', relay: '链式代理' };
 function groupTypeLabel(t) { return GROUP_TYPE_LABEL[String(t || '').toLowerCase()] || (t || ''); }
-/* 键为 mihomo 规则类型原始字符串（constant.RuleType.String()），覆盖全部 37 种。 */
 const RULE_TYPE_ZH = {
   Domain: '域名匹配', DomainSuffix: '域名后缀', DomainKeyword: '域名关键词', DomainRegex: '域名正则', DomainWildcard: '域名通配',
   GeoSite: '域名集合', GeoIP: '地区 IP', SrcGeoIP: '源地区 IP', IPASN: 'ASN 归属', SrcIPASN: '源 ASN',
@@ -101,14 +159,34 @@ function tgtCls(p) {
   if (/^REJECT/i.test(p)) return 'pill-bad';
   return 'pill-accent';
 }
+function applyTheme(theme) {
+  const t = (theme === 'dark' || theme === 'system') ? theme : 'light';
+  document.documentElement.dataset.theme = t;
+}
 
-/* ================= bridge ================= */
+/* ================= async bridge ================= */
+let _reqSeq = 1;
+const _pendingAndroid = new Map();
+window.__onAndroidResult = function (reqId, raw) {
+  const entry = _pendingAndroid.get(reqId);
+  if (!entry) return;
+  _pendingAndroid.delete(reqId);
+  clearTimeout(entry.timer);
+  try {
+    const r = JSON.parse(raw);
+    if (r && r.__err) entry.reject(new Error(r.__err));
+    else entry.resolve(r);
+  } catch (e) {
+    entry.reject(new Error('返回数据解析失败'));
+  }
+};
+
 const Bridge = {
   async call(method, ...args) {
     if (PLAT === 'mock') {
-        if (!window.Mock) throw new Error('mock.js 未加载');
-        return window.Mock.call(method, args);
-      }
+      if (!window.Mock) throw new Error('mock.js 未加载');
+      return window.Mock.call(method, args);
+    }
     if (PLAT === 'win') {
       if (!window.pywebview || !window.pywebview.api) {
         await new Promise((res, rej) => {
@@ -122,6 +200,23 @@ const Bridge = {
     }
     if (PLAT === 'android') {
       if (!window.AndroidBridge) throw new Error('AndroidBridge 不可用');
+      if (typeof window.AndroidBridge.callAsync === 'function') {
+        const reqId = 'r' + (_reqSeq++);
+        return await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            _pendingAndroid.delete(reqId);
+            reject(new Error('操作超时: ' + method));
+          }, 190000);
+          _pendingAndroid.set(reqId, { resolve, reject, timer });
+          try {
+            window.AndroidBridge.callAsync(reqId, method, JSON.stringify(args));
+          } catch (e) {
+            clearTimeout(timer);
+            _pendingAndroid.delete(reqId);
+            reject(e);
+          }
+        });
+      }
       const raw = window.AndroidBridge.call(method, JSON.stringify(args));
       let r;
       try { r = JSON.parse(raw); } catch (e) { throw new Error('返回数据解析失败'); }
@@ -137,17 +232,35 @@ const S = {
   page: 'overview',
   state: null,
   proxies: null,
+  providers: null,
   conns: null,
   rules: null,
+  customRules: [],
+  customRulesOpen: false,
   profiles: null,
+  editingProfile: null,
+  logs: [],
+  logSearch: '',
+  logLevel: 'all',
   group: null,
   nodeSearch: '',
-  testing: {},       // group -> true
+  nodeSort: 'default',   // default | delay | name
+  hideTimeout: false,
+  testing: {},           // group -> true
+  testingNode: {},       // node name -> true
   connSearch: '',
+  connTab: 'active',     // active | closed
+  connSort: 'default',   // default | down | time
+  geoFiles: null,
+  updatingGeo: false,
   ruleSearch: '',
   ruleFilter: 'all',
-  selecting: {},     // node name -> true (切换中)
-  connTimer: 0
+  selecting: {},         // group::name -> true
+  appPickerOpen: false,
+  installedApps: null,
+  appSearch: '',
+  appModeDraft: 'all',
+  appSelectedDraft: new Set()
 };
 
 function toast(msg, err) {
@@ -167,15 +280,16 @@ async function act(fn) {
 /* ================= shell ================= */
 const NAV = [
   ['overview', '概览', 'home'], ['nodes', '节点', 'nodes'], ['subs', '订阅', 'sub'],
-  ['conns', '连接', 'conn'], ['rules', '规则', 'rules'], ['settings', '设置', 'gear']
+  ['conns', '连接', 'conn'], ['rules', '规则', 'rules'], ['logs', '日志', 'logs'], ['settings', '设置', 'gear']
 ];
 const TITLES = {
   overview: ['概览', '实时状态与流量'],
   nodes: ['节点', '选择与延迟测试'],
   subs: ['订阅', '配置导入与更新'],
   conns: ['连接', '当前活动连接'],
-  rules: ['规则', '按顺序匹配'],
-  settings: ['设置', '偏好与内核']
+  rules: ['规则', '按顺序匹配与自定义规则'],
+  logs: ['日志', '内核运行日志'],
+  settings: ['设置', '偏好、外观与内核']
 };
 
 function mountShell() {
@@ -210,7 +324,8 @@ function paintSide() {
   const st = S.state; if (!st) return;
   document.getElementById('sideDot').className = 'dot' + (st.core_running ? '' : ' off');
   document.getElementById('sideTitle').textContent = st.core_running ? '内核运行中' : '内核未运行';
-  document.getElementById('sideSub').innerHTML = 'mihomo ' + esc(st.core_version || '—') + '<br>混合端口 ' + esc(st.mixed_port);
+  const tunTag = (!IS_AND && st.settings && st.settings.tun_mode) ? ' · TUN' : '';
+  document.getElementById('sideSub').innerHTML = 'mihomo ' + esc(st.core_version || '—') + tunTag + '<br>混合端口 ' + esc(st.mixed_port);
 }
 
 /* ================= navigation ================= */
@@ -231,6 +346,7 @@ const PAGES = {
   subs: { enter: enterSubs },
   conns: { enter: enterConns },
   rules: { enter: enterRules },
+  logs: { enter: enterLogs },
   settings: { enter: enterSettings }
 };
 
@@ -270,14 +386,18 @@ function enterOverview(c) {
 
   document.getElementById('heroSwitch').onclick = toggleSystemProxy;
   document.getElementById('stSysSwitch').onclick = toggleSystemProxy;
-  document.getElementById('toNodes').onclick = () => navigate('nodes');
+  document.getElementById('toNodes').onclick = () => {
+    if (S.state && S.state.mode === 'global') S.group = 'GLOBAL';
+    navigate('nodes');
+  };
   document.getElementById('modeSeg').addEventListener('click', e => {
     const b = e.target.closest('[data-mode]');
     if (b) setMode(b.getAttribute('data-mode'));
   });
   document.getElementById('cnList').addEventListener('click', e => {
     const r = e.target.closest('[data-name]');
-    if (r) selectNode(r.getAttribute('data-group'), r.getAttribute('data-name'));
+    if (!r || r.disabled) return;
+    selectNode(r.getAttribute('data-group'), r.getAttribute('data-name'));
   });
   paintOverview();
 }
@@ -286,7 +406,15 @@ function currentGroupData() {
   const p = S.proxies; if (!p || !p.groups || !p.groups.length) return null;
   const st = S.state;
   const name = st && st.current_node && st.current_node.group;
-  return p.groups.find(g => g.name === name) || p.groups.find(g => g.selectable) || p.groups[0];
+  if (name) {
+    const hit = p.groups.find(g => g.name === name);
+    if (hit) return hit;
+  }
+  if (st && st.mode === 'global') {
+    const glb = p.groups.find(g => g.is_global);
+    if (glb) return glb;
+  }
+  return p.groups.find(g => g.selectable && !g.is_global) || p.groups[0];
 }
 
 function paintOverview() {
@@ -294,19 +422,21 @@ function paintOverview() {
   const st = S.state; if (!st) return;
   const running = st.core_running;
   const sys = !!st.system_proxy;
+  const tunOn = !IS_AND && !!(st.settings && st.settings.tun_mode);
   const sw = document.getElementById('heroSwitch');
   if (!sw) return;
 
   sw.classList.toggle('on', sys);
   sw.disabled = !running;
-  document.getElementById('heroTitle').textContent = !running ? '内核未运行' : (sys ? '代理已开启' : '代理已关闭');
+  document.getElementById('heroTitle').textContent = !running ? '内核未运行' : ((sys || tunOn) ? '代理已开启' : '代理已关闭');
+  const listenHost = (st.settings && st.settings.allow_lan) ? '0.0.0.0' : '127.0.0.1';
   document.getElementById('heroSub').textContent = !running
     ? '请在设置页检查内核或重启内核'
     : (IS_AND
         ? (sys ? (MODE_LABEL[st.mode] || st.mode) + ' · VPN 代理已接管全局流量'
-               : (MODE_LABEL[st.mode] || st.mode) + ' · VPN 代理未开启（可手动设置 127.0.0.1:' + st.mixed_port + '）')
-        : (sys ? (MODE_LABEL[st.mode] || st.mode) + ' · 系统代理 127.0.0.1:' + st.mixed_port
-               : (MODE_LABEL[st.mode] || st.mode) + ' · 系统代理未开启（可手动设置 127.0.0.1:' + st.mixed_port + '）'));
+               : (MODE_LABEL[st.mode] || st.mode) + ' · VPN 代理未开启（可手动设置 ' + listenHost + ':' + st.mixed_port + '）')
+        : (sys ? (MODE_LABEL[st.mode] || st.mode) + ' · 系统代理 127.0.0.1:' + st.mixed_port + (tunOn ? ' + TUN' : '')
+               : (MODE_LABEL[st.mode] || st.mode) + (tunOn ? ' · TUN 虚拟网卡已开启' : ' · 系统代理未开启（可手动设置 ' + listenHost + ':' + st.mixed_port + '）')));
 
   document.querySelectorAll('#modeSeg [data-mode]').forEach(b => {
     b.classList.toggle('on', b.getAttribute('data-mode') === st.mode);
@@ -320,7 +450,7 @@ function paintOverview() {
   const cnGroup = document.getElementById('cnGroup');
   const cnMeta = document.getElementById('cnMeta');
   if (cn) {
-    cnGroup.textContent = cn.group + ' · ' + groupTypeLabel(grp ? grp.type : 'selector');
+    cnGroup.textContent = (cn.group === 'GLOBAL' ? '全局出口' : cn.group) + ' · ' + groupTypeLabel(grp ? grp.type : 'selector');
     cnName.innerHTML = '<span class="tag">' + esc(regionOf(cn.name)) + '</span><span class="txt">' + esc(cn.name) + '</span>';
     cnMeta.innerHTML = latBadge(cn.delay) + '<span class="mut">' + esc(cn.type || '') + '</span>';
   } else {
@@ -335,8 +465,9 @@ function paintOverview() {
     const others = grp.items.filter(it => !it.selected && it.delay != null && it.delay > 0 && it.delay < 110);
     const rest = grp.items.filter(it => !it.selected && !others.includes(it) && it.delay != null && it.delay > 0);
     const picks = others.concat(rest).slice(0, 3);
+    const disAttr = grp.selectable ? '' : ' disabled';
     list.innerHTML = picks.map(it =>
-      '<button class="cn-row" data-group="' + esc(grp.name) + '" data-name="' + esc(it.name) + '"><span class="tag">' + esc(regionOf(it.name)) + '</span><span class="nm">' + esc(it.name) + '</span>' + latBadge(it.delay) + '</button>'
+      '<button class="cn-row" data-group="' + esc(grp.name) + '" data-name="' + esc(it.name) + '"' + disAttr + '><span class="tag">' + esc(regionOf(it.name)) + '</span><span class="nm">' + esc(it.name) + '</span>' + latBadge(it.delay) + '</button>'
     ).join('');
     document.getElementById('cnFoot').textContent = '共 ' + grp.items.length + ' 个节点 · ' + (grp.selectable ? '点击快速切换' : '该分组由内核自动选择');
   } else {
@@ -355,11 +486,14 @@ function paintOverview() {
   /* stats */
   const pf = st.profile;
   const simpleRules = !!(st.settings && st.settings.simple_rules);
+  const customCnt = (st.settings && st.settings.custom_rule_count) || 0;
   document.getElementById('stNodes').textContent = pf ? String(pf.node_count) : '—';
-  document.getElementById('stNodesSub').textContent = pf ? pf.group_count + ' 个分组 · ' + (pf.groups || []).slice(0, 3).join(' / ') : '未导入订阅';
-  document.getElementById('stRules').textContent = pf ? (simpleRules ? '极简' : String(pf.rule_count)) : '—';
+  document.getElementById('stNodesSub').textContent = pf
+    ? (pf.group_count + ' 个分组' + (pf.provider_count ? ' · ' + pf.provider_count + ' 节点集' : '') + (pf.groups && pf.groups.length ? ' · ' + pf.groups.slice(0, 2).join('/') : ''))
+    : '未导入订阅';
+  document.getElementById('stRules').textContent = pf ? (simpleRules ? '极简' : String(pf.rule_count + customCnt)) : '—';
   document.getElementById('stRulesSub').textContent = pf
-    ? (simpleRules ? '7 条生效 · 原 ' + pf.rule_count + ' 条已精简' : (MODE_LABEL[st.mode] || st.mode).replace('模式', '模式生效中'))
+    ? (simpleRules ? ((7 + customCnt) + ' 条生效 · 原 ' + pf.rule_count + ' 条已精简') : ((MODE_LABEL[st.mode] || st.mode).replace('模式', '模式生效中') + (customCnt ? ' · 含 ' + customCnt + ' 条自定义' : '')))
     : '—';
   document.getElementById('stConns').textContent = String(st.conn_count || 0);
   document.getElementById('stConnsSub').textContent = 'TCP ' + (st.tcp || 0) + ' · UDP ' + (st.udp || 0);
@@ -415,32 +549,52 @@ async function setMode(mode) {
   const r = await act(() => Bridge.call('set_mode', mode));
   if (r && r.ok) toast('已切换到' + MODE_LABEL[mode]);
   await refreshState();
+  if (S.page === 'nodes') paintNodesGrid();
 }
 async function selectNode(group, name) {
-  if (S.selecting[name]) return;
-  S.selecting[name] = true;
+  const key = group + '::' + name;
+  if (S.selecting[key]) return;
+  S.selecting[key] = true;
   try {
     const r = await Bridge.call('select_proxy', group, name);
     if (r && r.ok === false) { toast(r.error || '切换失败', true); return; }
     await loadProxies();
     await refreshState();
-    if (S.page === 'nodes') paintNodes();
+    if (S.page === 'nodes') paintNodesGrid();
     if (S.page === 'overview') paintOverview();
     toast('已切换到 ' + name);
   } catch (e) {
     toast(e && e.message ? e.message : String(e), true);
   } finally {
-    S.selecting[name] = false;
+    S.selecting[key] = false;
   }
 }
 
 /* ================= nodes ================= */
 function enterNodes(c) {
   c.innerHTML = '<div class="page" id="nodesPage"></div>';
-  paintNodes();
-  loadProxies().then(() => { if (S.page === 'nodes') paintNodes(); });
+  paintNodesShell();
+  Promise.all([loadProxies(), loadProviders()]).then(() => {
+    if (S.page === 'nodes') paintNodesShell();
+  });
 }
-function paintNodes() {
+async function loadProviders() {
+  try {
+    S.providers = await Bridge.call('get_providers');
+  } catch (e) {
+    S.providers = { providers: [] };
+  }
+}
+function activeNodesGroup() {
+  const p = S.proxies;
+  if (!p || !p.groups || !p.groups.length) return null;
+  if (!S.group || !p.groups.some(g => g.name === S.group)) {
+    if (S.state && S.state.mode === 'global' && p.groups.some(g => g.is_global)) S.group = 'GLOBAL';
+    else S.group = p.groups[0].name;
+  }
+  return p.groups.find(x => x.name === S.group) || p.groups[0];
+}
+function paintNodesShell() {
   const root = document.getElementById('nodesPage');
   if (!root) return;
   const p = S.proxies;
@@ -448,73 +602,194 @@ function paintNodes() {
     root.innerHTML = '<div class="card"><div class="empty">还没有可用的节点，请先到「订阅」页导入配置</div></div>';
     return;
   }
-  if (!S.group || !p.groups.some(g => g.name === S.group)) S.group = p.groups[0].name;
-  const g = p.groups.find(x => x.name === S.group) || p.groups[0];
-  const searching = S.nodeSearch.trim().toLowerCase();
+  const g = activeNodesGroup();
   const testing = !!S.testing[g.name];
-  const items = g.items.filter(it => !searching || it.name.toLowerCase().includes(searching));
-
-  const chips = p.groups.map(x =>
-    '<button class="chip' + (x.name === g.name ? ' on' : '') + '" data-group="' + esc(x.name) + '">' + esc(x.name) + ' <small>' + esc(groupTypeLabel(x.type)) + ' · ' + x.items.length + '</small></button>'
-  ).join('');
-
-  const cards = items.map(it => {
-    const sel = it.selected || (it.name === g.now);
-    const dis = !g.selectable;
-    return '<div class="ncard' + (sel ? ' sel' : '') + (dis ? ' disabled' : '') + '" data-name="' + esc(it.name) + '">' +
-      '<div class="nc-top"><span class="tag">' + esc(regionOf(it.name)) + '</span><span class="nm">' + esc(it.name) + '</span>' + (sel ? '<span class="ck">' + I.check + '</span>' : '') + '</div>' +
-      '<div class="nc-bot">' + latBadge(it.delay, testing) + '<span class="tp">' + esc(it.type || '') + '</span></div>' +
-    '</div>';
-  }).join('');
+  const provs = (S.providers && S.providers.providers) || [];
+  const provHtml = provs.length
+    ? '<div class="card prov-bar"><b>节点集：</b>' + provs.map(pr =>
+        '<button class="btn sm" data-upd-prov="' + esc(pr.name) + '">' + I.refresh + esc(pr.name) + ' (' + pr.count + ')</button>'
+      ).join('') + '</div>'
+    : '';
 
   root.innerHTML =
+    provHtml +
     '<div class="cmd">' +
-      '<div class="chips" id="groupChips">' + chips + '</div>' +
+      '<div class="chips" id="groupChips"></div>' +
       '<div class="cmd-r">' +
         '<div class="search">' + I.search + '<input id="nodeSearch" placeholder="搜索节点…" value="' + esc(S.nodeSearch) + '"></div>' +
+        '<select class="sel-box" id="nodeSort" title="排序方式">' +
+          '<option value="default"' + (S.nodeSort === 'default' ? ' selected' : '') + '>默认顺序</option>' +
+          '<option value="delay"' + (S.nodeSort === 'delay' ? ' selected' : '') + '>按延迟升序</option>' +
+          '<option value="name"' + (S.nodeSort === 'name' ? ' selected' : '') + '>按名称排序</option>' +
+        '</select>' +
+        '<button class="btn sm' + (S.hideTimeout ? ' on' : '') + '" id="hideTimeoutBtn" title="隐藏测速超时的节点">隐藏超时</button>' +
         '<button class="btn primary' + (testing ? ' spin' : '') + '" id="testBtn"' + (testing ? ' disabled' : '') + '>' + I.refresh + (testing ? '测速中…' : '测速') + '</button>' +
       '</div>' +
     '</div>' +
-    '<div class="nodes-grid" id="nodesGrid">' + (cards || '<div class="empty" style="grid-column:1/-1">没有匹配的节点</div>') + '</div>' +
-    '<div class="footnote"><span>共 ' + g.items.length + ' 个节点 · ' + (g.selectable ? '点击卡片立即切换' : '该分组由内核自动选择最低延迟节点') + '</span><span>' + (searching ? '已筛选 ' + items.length + ' 个' : '按订阅顺序显示') + '</span></div>';
+    '<div class="nodes-grid" id="nodesGrid"></div>' +
+    '<div class="footnote" id="nodesFoot"></div>';
 
-  document.getElementById('groupChips').addEventListener('click', e => {
-    const b = e.target.closest('[data-group]');
-    if (b) { S.group = b.getAttribute('data-group'); S.nodeSearch = ''; paintNodes(); }
-  });
+  // 搜索框只触发局部网格刷新，避免重建 input 打断中文输入法 (IME)
   document.getElementById('nodeSearch').addEventListener('input', e => {
     S.nodeSearch = e.target.value;
-    const pos = e.target.selectionStart;
-    paintNodes();
-    const inp = document.getElementById('nodeSearch');
-    if (inp) { inp.focus(); try { inp.setSelectionRange(pos, pos); } catch (err) {} }
+    paintNodesGrid();
   });
-  document.getElementById('testBtn').onclick = () => testGroup(g.name);
+  document.getElementById('nodeSort').addEventListener('change', e => {
+    S.nodeSort = e.target.value;
+    paintNodesGrid();
+  });
+  document.getElementById('hideTimeoutBtn').addEventListener('click', () => {
+    S.hideTimeout = !S.hideTimeout;
+    document.getElementById('hideTimeoutBtn').classList.toggle('on', S.hideTimeout);
+    paintNodesGrid();
+  });
+  document.getElementById('groupChips').addEventListener('click', e => {
+    const b = e.target.closest('[data-group]');
+    if (!b) return;
+    S.group = b.getAttribute('data-group');
+    S.nodeSearch = '';
+    const inp = document.getElementById('nodeSearch');
+    if (inp) inp.value = '';
+    paintNodesChips();
+    paintNodesGrid();
+    syncTestButton();
+  });
+  document.getElementById('testBtn').onclick = () => {
+    const curG = activeNodesGroup();
+    if (curG) testGroup(curG.name);
+  };
   document.getElementById('nodesGrid').addEventListener('click', e => {
+    const latEl = e.target.closest('[data-test-node]');
+    if (latEl) {
+      e.stopPropagation();
+      testSingleNode(latEl.getAttribute('data-test-node'));
+      return;
+    }
     const card = e.target.closest('.ncard');
     if (!card) return;
     const name = card.getAttribute('data-name');
-    const grp = (S.proxies.groups.find(x => x.name === S.group) || {});
+    const grp = activeNodesGroup();
+    if (!grp) return;
     if (!grp.selectable) { toast('「' + grp.name + '」是自动选择分组，无法手动切换'); return; }
     if (name === grp.now) return;
     selectNode(grp.name, name);
   });
+  root.querySelectorAll('[data-upd-prov]').forEach(btn => {
+    btn.onclick = async () => {
+      const pname = btn.getAttribute('data-upd-prov');
+      btn.disabled = true; btn.classList.add('spin');
+      const r = await act(() => Bridge.call('update_provider', pname));
+      if (r && r.ok) {
+        toast('节点集 ' + pname + ' 已更新');
+        await Promise.all([loadProxies(), loadProviders(), refreshState()]);
+        if (S.page === 'nodes') paintNodesShell();
+      } else if (r && r.error) {
+        toast(r.error, true);
+        btn.disabled = false; btn.classList.remove('spin');
+      }
+    };
+  });
+
+  paintNodesChips();
+  paintNodesGrid();
+}
+function paintNodesChips() {
+  const box = document.getElementById('groupChips');
+  const p = S.proxies;
+  if (!box || !p || !p.groups) return;
+  const g = activeNodesGroup();
+  box.innerHTML = p.groups.map(x => {
+    const lbl = x.is_global ? '全局 (GLOBAL)' : x.name;
+    return '<button class="chip' + (g && x.name === g.name ? ' on' : '') + '" data-group="' + esc(x.name) + '">' + esc(lbl) + ' <small>' + esc(groupTypeLabel(x.type)) + ' · ' + x.items.length + '</small></button>';
+  }).join('');
+}
+function syncTestButton() {
+  const btn = document.getElementById('testBtn');
+  const g = activeNodesGroup();
+  if (!btn || !g) return;
+  const testing = !!S.testing[g.name];
+  btn.disabled = testing;
+  btn.classList.toggle('spin', testing);
+  btn.innerHTML = I.refresh + (testing ? '测速中…' : '测速');
+}
+function paintNodesGrid() {
+  const grid = document.getElementById('nodesGrid');
+  const foot = document.getElementById('nodesFoot');
+  if (!grid) return;
+  const g = activeNodesGroup();
+  if (!g) return;
+  const searching = S.nodeSearch.trim().toLowerCase();
+  const groupTesting = !!S.testing[g.name];
+
+  let items = g.items.filter(it => {
+    if (searching && !it.name.toLowerCase().includes(searching)) return false;
+    if (S.hideTimeout && it.delay === 0) return false;
+    return true;
+  });
+
+  if (S.nodeSort === 'delay') {
+    const score = d => (d == null ? 999998 : (d === 0 ? 999999 : d));
+    items = items.slice().sort((a, b) => score(a.delay) - score(b.delay));
+  } else if (S.nodeSort === 'name') {
+    items = items.slice().sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+  }
+
+  const cards = items.map(it => {
+    const sel = it.selected || (it.name === g.now);
+    const dis = !g.selectable;
+    const pending = groupTesting || !!S.testingNode[it.name];
+    const testTarget = it.leaf ? it.name : '';
+    return '<div class="ncard' + (sel ? ' sel' : '') + (dis ? ' disabled' : '') + '" data-name="' + esc(it.name) + '">' +
+      '<div class="nc-top"><span class="tag">' + esc(regionOf(it.name)) + '</span><span class="nm" title="' + esc(it.name) + '">' + esc(it.name) + '</span>' + (sel ? '<span class="ck">' + I.check + '</span>' : '') + '</div>' +
+      '<div class="nc-bot">' + latBadge(it.delay, pending, testTarget) + '<span class="tp">' + esc(it.type || '') + '</span></div>' +
+    '</div>';
+  }).join('');
+
+  grid.innerHTML = cards || '<div class="empty" style="grid-column:1/-1">没有匹配的节点</div>';
+  if (foot) {
+    const sortTxt = S.nodeSort === 'delay' ? '按延迟排序' : (S.nodeSort === 'name' ? '按名称排序' : '按订阅顺序显示');
+    foot.innerHTML = '<span>共 ' + g.items.length + ' 个节点 · ' + (g.selectable ? '点击卡片切换，点击延迟标签可单节点测速' : '该分组由内核自动选择') + '</span><span>' + ((searching || S.hideTimeout) ? '当前显示 ' + items.length + ' 个 · ' : '') + sortTxt + '</span>';
+  }
+}
+
+async function testSingleNode(name) {
+  if (!name || S.testingNode[name]) return;
+  S.testingNode[name] = true;
+  paintNodesGrid();
+  try {
+    const r = await Bridge.call('test_node_delay', name);
+    if (r && r.ok === false) toast(r.error || '测速失败', true);
+    await loadProxies();
+  } catch (e) {
+    toast(e && e.message ? e.message : String(e), true);
+  } finally {
+    S.testingNode[name] = false;
+    if (S.page === 'nodes') paintNodesGrid();
+    await refreshState();
+  }
 }
 
 async function testGroup(name) {
   if (S.testing[name]) return;
   S.testing[name] = true;
-  paintNodes();
+  syncTestButton();
+  paintNodesGrid();
   try {
     const r = await Bridge.call('test_delay', name);
-    if (r && r.ok === false) toast(r.error || '测速失败', true);
-    await loadProxies();
-    toast('测速完成');
+    if (r && r.ok === false) {
+      toast(r.error || '测速失败', true);
+    } else {
+      await loadProxies();
+      toast('测速完成');
+    }
   } catch (e) {
     toast(e && e.message ? e.message : String(e), true);
   } finally {
     S.testing[name] = false;
-    if (S.page === 'nodes') paintNodes();
+    if (S.page === 'nodes') {
+      syncTestButton();
+      paintNodesGrid();
+    }
     await refreshState();
   }
 }
@@ -524,21 +799,53 @@ function enterConns(c) {
   c.innerHTML =
     '<div class="page">' +
       '<div class="cmd">' +
-        '<div class="cmd-l"><h3>活动连接</h3><span class="pill pill-ok" id="connCount">0 个</span><span class="mut" style="font-size:12px" id="connSummary"></span></div>' +
-        '<div class="cmd-r"><div class="search">' + I.search + '<input id="connSearch" placeholder="搜索主机或规则…" value="' + esc(S.connSearch) + '"></div><button class="btn danger" id="closeAll">关闭全部连接</button></div>' +
+        '<div class="cmd-l">' +
+          '<div class="seg" id="connTabSeg">' +
+            '<button data-ctab="active" class="' + (S.connTab === 'active' ? 'on' : '') + '">活动中 <span id="connCount">0</span></button>' +
+            '<button data-ctab="closed" class="' + (S.connTab === 'closed' ? 'on' : '') + '">已关闭 <span id="closedCount">0</span></button>' +
+          '</div>' +
+          '<span class="mut" style="font-size:12px" id="connSummary"></span>' +
+        '</div>' +
+        '<div class="cmd-r">' +
+          '<div class="search">' + I.search + '<input id="connSearch" placeholder="搜索主机、进程或规则…" value="' + esc(S.connSearch) + '"></div>' +
+          '<select class="sel-box" id="connSort" title="排序">' +
+            '<option value="default"' + (S.connSort === 'default' ? ' selected' : '') + '>默认顺序</option>' +
+            '<option value="down"' + (S.connSort === 'down' ? ' selected' : '') + '>按下行流量</option>' +
+            '<option value="time"' + (S.connSort === 'time' ? ' selected' : '') + '>按连接时长</option>' +
+          '</select>' +
+          '<button class="btn danger" id="connActionBtn">' + (S.connTab === 'closed' ? '清空历史' : '关闭全部连接') + '</button>' +
+        '</div>' +
       '</div>' +
       '<div class="card table-card"><table class="tbl">' +
-        '<thead><tr><th>主机 / 地址</th><th>网络</th><th>规则</th><th>节点或链</th><th style="text-align:right">上行</th><th style="text-align:right">下行</th><th style="text-align:right">时长</th><th></th></tr></thead>' +
+        '<thead><tr><th>主机 / 地址</th><th>网络</th><th>规则</th><th>路由链路</th><th style="text-align:right">上行</th><th style="text-align:right">下行</th><th style="text-align:right">时长</th><th></th></tr></thead>' +
         '<tbody id="connBody"><tr><td colspan="8" class="empty">加载中…</td></tr></tbody>' +
       '</table></div>' +
     '</div>';
+  document.getElementById('connTabSeg').addEventListener('click', e => {
+    const b = e.target.closest('[data-ctab]');
+    if (!b) return;
+    S.connTab = b.getAttribute('data-ctab');
+    document.querySelectorAll('#connTabSeg [data-ctab]').forEach(x => x.classList.toggle('on', x.getAttribute('data-ctab') === S.connTab));
+    const ab = document.getElementById('connActionBtn');
+    if (ab) ab.textContent = S.connTab === 'closed' ? '清空历史' : '关闭全部连接';
+    paintConns();
+  });
   document.getElementById('connSearch').addEventListener('input', e => {
     S.connSearch = e.target.value;
     paintConns();
   });
-  document.getElementById('closeAll').onclick = async () => {
-    const r = await act(() => Bridge.call('close_all_connections'));
-    if (r) { toast('已关闭全部连接'); await refreshConns(); }
+  document.getElementById('connSort').addEventListener('change', e => {
+    S.connSort = e.target.value;
+    paintConns();
+  });
+  document.getElementById('connActionBtn').onclick = async () => {
+    if (S.connTab === 'closed') {
+      const r = await act(() => Bridge.call('clear_closed_connections'));
+      if (r) { toast('已清空历史连接'); await refreshConns(); }
+    } else {
+      const r = await act(() => Bridge.call('close_all_connections'));
+      if (r) { toast('已关闭全部连接'); await refreshConns(); }
+    }
   };
   document.getElementById('connBody').addEventListener('click', async e => {
     const b = e.target.closest('[data-cid]');
@@ -562,47 +869,83 @@ function paintConns() {
   if (S.page !== 'conns') return;
   const body = document.getElementById('connBody');
   if (!body) return;
-  const data = S.conns || { connections: [], downloadTotal: 0, uploadTotal: 0 };
-  const conns = data.connections || [];
+  const data = S.conns || { connections: [], closed: [], downloadTotal: 0, uploadTotal: 0 };
+  const activeList = data.connections || [];
+  const closedList = data.closed || [];
+  const isClosed = S.connTab === 'closed';
+  const conns = isClosed ? closedList : activeList;
   const q = S.connSearch.trim().toLowerCase();
-  document.getElementById('connCount').textContent = conns.length + ' 个';
+  const cEl = document.getElementById('connCount');
+  if (cEl) cEl.textContent = String(activeList.length);
+  const clEl = document.getElementById('closedCount');
+  if (clEl) clEl.textContent = String(closedList.length);
   document.getElementById('connSummary').textContent = '本次累计 下载 ' + fmtBytes(data.downloadTotal) + ' · 上传 ' + fmtBytes(data.uploadTotal);
-  const rows = conns.filter(c => {
+  let rows = conns.filter(c => {
     if (!q) return true;
     const m = c.metadata || {};
     const ruleTxt = c.rule ? ruleTypeLabel(c.rule) : '';
-    return String(m.host || '').toLowerCase().includes(q) || String(m.destinationIP || '').toLowerCase().includes(q) || String(c.rule || '').toLowerCase().includes(q) || ruleTxt.toLowerCase().includes(q) || String((c.chains || []).join(' ')).toLowerCase().includes(q);
+    return String(m.host || '').toLowerCase().includes(q)
+      || String(m.destinationIP || '').toLowerCase().includes(q)
+      || String(m.process || '').toLowerCase().includes(q)
+      || String(c.rule || '').toLowerCase().includes(q)
+      || String(c.rulePayload || '').toLowerCase().includes(q)
+      || ruleTxt.toLowerCase().includes(q)
+      || String((c.chains || []).join(' ')).toLowerCase().includes(q);
   });
+  if (S.connSort === 'down') {
+    rows = rows.slice().sort((a, b) => (b.download || 0) - (a.download || 0));
+  } else if (S.connSort === 'time') {
+    rows = rows.slice().sort((a, b) => (Date.parse(a.start) || 0) - (Date.parse(b.start) || 0));
+  }
   if (!rows.length) {
-    body.innerHTML = '<tr><td colspan="8" class="empty">' + (conns.length ? '没有匹配的连接' : '当前没有活动连接') + '</td></tr>';
+    body.innerHTML = '<tr><td colspan="8" class="empty">' + (conns.length ? '没有匹配的连接' : (isClosed ? '暂无已关闭的历史连接' : '当前没有活动连接')) + '</td></tr>';
     return;
   }
   body.innerHTML = rows.map(c => {
     const m = c.metadata || {};
     const host = m.host || ((m.destinationIP || '') + ':' + (m.destinationPort || ''));
-    const chains = c.chains || [];
+    const proc = m.process ? (' [' + m.process + ']') : '';
+    // mihomo chains 顺序为 [最终节点, ..., 外层策略组]，反转后按实际流量走向展示
+    const chains = (c.chains || []).slice().reverse();
     const head = chains[0] || '—';
     const rest = chains.slice(1);
     const rule = c.rule ? ruleTypeLabel(c.rule) : '—';
+    const payload = c.rulePayload ? String(c.rulePayload) : '';
     const net = (m.network || '').toUpperCase();
+    const durTxt = isClosed && c.closedAt
+      ? fmtDurSpan(c.start, c.closedAt)
+      : fmtDur(c.start);
     return '<tr>' +
-      '<td class="host" title="' + esc(host) + '">' + esc(host) + '</td>' +
+      '<td class="host" title="' + esc(host + proc) + '">' + esc(host) + (m.process ? '<small class="mut"> · ' + esc(m.process) + '</small>' : '') + '</td>' +
       '<td><span class="net' + (net === 'UDP' ? ' udp' : '') + '">' + esc(net || '—') + '</span></td>' +
-      '<td><span class="pill pill-ghost">' + esc(rule) + '</span></td>' +
-      '<td class="chain"><span class="pill ' + tgtCls(head) + '">' + esc(tgtLabel(head)) + '</span>' + (rest.length ? ' → ' + esc(rest.join(' → ')) : '') + '</td>' +
+      '<td class="rule-col" title="' + esc(rule + (payload ? ' · ' + payload : '')) + '"><span class="pill pill-ghost">' + esc(rule) + '</span>' + (payload ? '<span class="rule-pl">' + esc(payload) + '</span>' : '') + '</td>' +
+      '<td class="chain" title="' + esc(chains.join(' → ')) + '"><span class="pill ' + tgtCls(head) + '">' + esc(tgtLabel(head)) + '</span>' + (rest.length ? ' → ' + esc(rest.join(' → ')) : '') + '</td>' +
       '<td class="r">' + fmtBytes(c.upload) + '</td>' +
       '<td class="r">' + fmtBytes(c.download) + '</td>' +
-      '<td class="r">' + fmtDur(c.start) + '</td>' +
-      '<td style="width:24px"><button class="xbtn" data-cid="' + esc(c.id) + '" title="关闭此连接">' + I.x + '</button></td>' +
+      '<td class="r">' + durTxt + '</td>' +
+      '<td style="width:24px">' + (isClosed ? '' : '<button class="xbtn" data-cid="' + esc(c.id) + '" title="关闭此连接">' + I.x + '</button>') + '</td>' +
     '</tr>';
   }).join('');
+}
+function fmtDurSpan(startIso, endMs) {
+  const t = Date.parse(startIso);
+  if (isNaN(t)) return '—';
+  let s = Math.max(0, Math.floor((endMs - t) / 1000));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60;
+  const p = n => String(n).padStart(2, '0');
+  return (h ? p(h) + ':' : '') + p(m) + ':' + p(ss);
 }
 
 /* ================= rules ================= */
 const RULE_ROW_LIMIT = 500;
 async function enterRules(c) {
   c.innerHTML = '<div class="page"><div class="card"><div class="empty">加载中…</div></div></div>';
-  S.rules = await act(() => Bridge.call('get_rules'));
+  const [rr, cr] = await Promise.all([
+    act(() => Bridge.call('get_rules')),
+    Bridge.call('get_custom_rules').catch(() => ({ rules: [] }))
+  ]);
+  S.rules = rr;
+  S.customRules = (cr && cr.rules) || [];
   if (S.page !== 'rules') return;
   paintRulesShell(c);
 }
@@ -617,17 +960,60 @@ function ruleChipLabel(key) {
 function paintRulesShell(c) {
   const rules = (S.rules && S.rules.rules) || [];
   const simple = !!(S.state && S.state.settings && S.state.settings.simple_rules);
+  const customEditor = S.customRulesOpen
+    ? '<div class="card">' +
+        '<div class="card-h"><h3>自定义前置规则（每行一条，优先于订阅规则匹配）</h3></div>' +
+        '<textarea class="code-area" id="customRulesInput" placeholder="示例：\nDOMAIN-SUFFIX,example.com,DIRECT\nDOMAIN-KEYWORD,openai,Proxy\nIP-CIDR,192.168.100.0/24,DIRECT,no-resolve">' + esc((S.customRules || []).join('\n')) + '</textarea>' +
+        '<div class="import-row">' +
+          '<button class="btn primary sm" id="saveCustomRules">保存并热重载</button>' +
+          '<button class="btn sm" id="cancelCustomRules">收起</button>' +
+          '<span class="mut" style="font-size:11.5px">以 # 开头为注释，目标名需与当前策略组名一致或为 DIRECT / REJECT</span>' +
+        '</div>' +
+      '</div>'
+    : '';
+
   c.innerHTML =
     '<div class="page">' +
       '<div class="cmd">' +
         '<div class="cmd-l"><h3>规则</h3><span class="pill pill-ghost" id="ruleCount">共 ' + rules.length + ' 条</span>' +
           (simple ? '<span class="pill pill-accent">极简规则生效中</span>' : '') +
+          (S.customRules.length ? '<span class="pill pill-ok">自定义 ' + S.customRules.length + ' 条</span>' : '') +
           '<span class="mut" style="font-size:12px">从上到下匹配，MATCH 兜底</span></div>' +
-        '<div class="cmd-r"><div class="search">' + I.search + '<input id="ruleSearch" placeholder="搜索规则…" value="' + esc(S.ruleSearch) + '"></div></div>' +
+        '<div class="cmd-r">' +
+          '<button class="btn sm' + (S.customRulesOpen ? ' on' : '') + '" id="toggleCustomRules">自定义前置规则</button>' +
+          '<div class="search">' + I.search + '<input id="ruleSearch" placeholder="搜索规则…" value="' + esc(S.ruleSearch) + '"></div>' +
+        '</div>' +
       '</div>' +
+      customEditor +
       '<div class="chips" id="ruleChips"></div>' +
       '<div class="card rule-list" id="ruleList"></div>' +
     '</div>';
+
+  document.getElementById('toggleCustomRules').onclick = () => {
+    S.customRulesOpen = !S.customRulesOpen;
+    paintRulesShell(c);
+  };
+  if (S.customRulesOpen) {
+    document.getElementById('cancelCustomRules').onclick = () => {
+      S.customRulesOpen = false;
+      paintRulesShell(c);
+    };
+    document.getElementById('saveCustomRules').onclick = async () => {
+      const btn = document.getElementById('saveCustomRules');
+      const txt = document.getElementById('customRulesInput').value || '';
+      btn.disabled = true; btn.textContent = '应用中…';
+      const r = await act(() => Bridge.call('set_custom_rules', txt));
+      if (r && r.ok) {
+        toast('已应用 ' + (r.count || 0) + ' 条自定义规则');
+        S.customRulesOpen = false;
+        await refreshState();
+        enterRules(c);
+      } else {
+        if (r && r.error) toast(r.error, true);
+        btn.disabled = false; btn.textContent = '保存并热重载';
+      }
+    };
+  }
   document.getElementById('ruleSearch').addEventListener('input', e => {
     S.ruleSearch = e.target.value;
     paintRuleRows();
@@ -696,6 +1082,81 @@ function paintRuleRows() {
   box.innerHTML = html || '<div class="empty">没有匹配的规则</div>';
 }
 
+/* ================= logs ================= */
+function enterLogs(c) {
+  c.innerHTML =
+    '<div class="page">' +
+      '<div class="cmd">' +
+        '<div class="cmd-l"><h3>内核日志</h3><span class="pill pill-ghost" id="logCount">0 行</span></div>' +
+        '<div class="cmd-r">' +
+          '<div class="seg" id="logLvlSeg">' +
+            '<button data-lvl="all" class="' + (S.logLevel === 'all' ? 'on' : '') + '">全部</button>' +
+            '<button data-lvl="info" class="' + (S.logLevel === 'info' ? 'on' : '') + '">INFO</button>' +
+            '<button data-lvl="warn" class="' + (S.logLevel === 'warn' ? 'on' : '') + '">WARN</button>' +
+            '<button data-lvl="err" class="' + (S.logLevel === 'err' ? 'on' : '') + '">ERR</button>' +
+          '</div>' +
+          '<div class="search">' + I.search + '<input id="logSearch" placeholder="过滤日志…" value="' + esc(S.logSearch) + '"></div>' +
+          '<button class="btn sm" id="logRefresh">' + I.refresh + '刷新</button>' +
+          '<button class="btn sm danger" id="logClear">清空</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="log-box" id="logBox"><div class="empty">加载中…</div></div>' +
+    '</div>';
+  document.getElementById('logSearch').addEventListener('input', e => {
+    S.logSearch = e.target.value;
+    paintLogs();
+  });
+  document.getElementById('logLvlSeg').addEventListener('click', e => {
+    const b = e.target.closest('[data-lvl]');
+    if (!b) return;
+    S.logLevel = b.getAttribute('data-lvl');
+    document.querySelectorAll('#logLvlSeg [data-lvl]').forEach(x => x.classList.toggle('on', x.getAttribute('data-lvl') === S.logLevel));
+    paintLogs();
+  });
+  document.getElementById('logRefresh').onclick = () => refreshLogs(true);
+  document.getElementById('logClear').onclick = async () => {
+    const r = await act(() => Bridge.call('clear_logs'));
+    if (r && r.ok) { S.logs = []; paintLogs(); toast('日志已清空'); }
+  };
+  refreshLogs(true);
+}
+function classifyLogLine(ln) {
+  if (/level=(error|fatal)|\[ERR\]|ERR\b|FATAL/i.test(ln)) return 'err';
+  if (/level=warning|\[WARN\]|WARN/i.test(ln)) return 'warn';
+  return 'info';
+}
+async function refreshLogs(scrollToBottom) {
+  if (S.page !== 'logs') return;
+  try {
+    const r = await Bridge.call('get_logs', 300);
+    if (r && Array.isArray(r.lines)) S.logs = r.lines;
+  } catch (e) {}
+  paintLogs(scrollToBottom);
+}
+function paintLogs(scrollToBottom) {
+  if (S.page !== 'logs') return;
+  const box = document.getElementById('logBox');
+  if (!box) return;
+  const atBottom = scrollToBottom || (box.scrollHeight - box.scrollTop - box.clientHeight < 40);
+  const q = S.logSearch.trim().toLowerCase();
+  const lvl = S.logLevel;
+  const filtered = [];
+  for (const ln of (S.logs || [])) {
+    const kind = classifyLogLine(ln);
+    if (lvl !== 'all' && kind !== lvl) continue;
+    if (q && !ln.toLowerCase().includes(q)) continue;
+    filtered.push({ ln, kind });
+  }
+  const cnt = document.getElementById('logCount');
+  if (cnt) cnt.textContent = filtered.length + ' 行';
+  if (!filtered.length) {
+    box.innerHTML = '<div class="empty">暂无日志输出</div>';
+    return;
+  }
+  box.innerHTML = filtered.map(x => '<div class="log-line lvl-' + x.kind + '">' + esc(x.ln) + '</div>').join('');
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+
 /* ================= subscriptions ================= */
 async function enterSubs(c) {
   c.innerHTML = '<div class="page"><div class="card"><div class="empty">加载中…</div></div></div>';
@@ -712,14 +1173,28 @@ function paintSubs(c) {
   const active = list.find(p => p.active);
   const others = list.filter(p => !p.active);
 
+  const editBoxHtml = p => (S.editingProfile === p.id)
+    ? '<div class="edit-box">' +
+        '<input class="text-input" id="editName" placeholder="备注名" value="' + esc(p.name) + '">' +
+        '<input class="text-input" id="editUrl" placeholder="订阅链接（留空保持不变）" value="' + esc(p.url || '') + '">' +
+        '<div class="import-row" style="margin-top:2px">' +
+          '<button class="btn primary sm" id="saveEditProf">保存</button>' +
+          '<button class="btn sm" id="cancelEditProf">取消</button>' +
+        '</div>' +
+      '</div>'
+    : '';
+
   const activeCard = active
     ? '<div class="card">' +
         '<div class="card-h"><h3>当前订阅</h3><span class="pill pill-ok">使用中</span></div>' +
         '<div class="pf-name">' + esc(active.name) + '</div>' +
-        '<div class="pf-meta">' + (active.source === 'url' ? '订阅链接' : '本地文件') + ' · ' + active.node_count + ' 个节点 · ' + active.rule_count + ' 条规则' + ((S.state && S.state.settings && S.state.settings.simple_rules) ? '（已启用极简规则）' : '') + '</div>' +
+        '<div class="pf-meta">' + (active.source === 'url' ? '订阅链接' : '本地文件') + ' · ' + active.node_count + ' 个节点' + (active.provider_count ? ' · ' + active.provider_count + ' 节点集' : '') + ' · ' + active.rule_count + ' 条规则' + ((S.state && S.state.settings && S.state.settings.simple_rules) ? '（已启用极简规则）' : '') + '</div>' +
         '<div class="pf-meta mut">更新于 ' + fmtTime(active.updated_at) + (active.url ? '<span title="' + esc(active.url) + '"> · ' + esc(maskUrl(active.url)) + '</span>' : '') + '</div>' +
+        renderUserinfo(active.userinfo) +
+        editBoxHtml(active) +
         '<div class="pf-actions">' +
           (active.source === 'url' ? '<button class="btn primary" id="updActive">' + I.refresh + '更新订阅</button>' : '') +
+          '<button class="btn" id="editActive">编辑</button>' +
           '<button class="btn" id="reselectActive">重新导入</button>' +
           '<button class="btn danger" id="delActive">删除</button>' +
         '</div>' +
@@ -737,8 +1212,9 @@ function paintSubs(c) {
       '<div class="import-row">' +
         '<button class="btn primary" id="importUrl">从链接导入</button>' +
         '<button class="btn" id="importFile">选择本地 .yaml 文件</button>' +
+        '<label class="chk-inline" title="直连失败时本就会自动回退代理；勾选可强制优先走本地代理"><input type="checkbox" id="importViaProxy"> 优先走代理</label>' +
       '</div>' +
-      '<div class="pf-meta mut" style="margin-top:12px">支持 Clash / mihomo 订阅链接与本地配置文件，导入后自动解析节点和规则。</div>' +
+      '<div class="pf-meta mut" style="margin-top:12px">支持 Clash / mihomo YAML、Base64 订阅及常见节点 URI 列表；直连失败时自动回退本地代理拉取。</div>' +
     '</div>';
 
   const othersCard = others.length
@@ -746,11 +1222,15 @@ function paintSubs(c) {
         others.map(p =>
           '<div class="prof-item">' +
             '<div class="pi-main"><div class="pi-name">' + esc(p.name) + '</div>' +
-            '<div class="pi-sub">' + (p.source === 'url' ? '订阅链接' : '本地文件') + ' · ' + p.node_count + ' 个节点 · ' + p.rule_count + ' 条规则 · 更新于 ' + fmtTime(p.updated_at) + '</div></div>' +
+            '<div class="pi-sub">' + (p.source === 'url' ? '订阅链接' : '本地文件') + ' · ' + p.node_count + ' 个节点 · ' + p.rule_count + ' 条规则 · 更新于 ' + fmtTime(p.updated_at) + '</div>' +
+            renderUserinfo(p.userinfo) +
+            editBoxHtml(p) +
+            '</div>' +
             '<div class="pi-act">' +
-              '<button class="btn primary" data-use="' + esc(p.id) + '">设为当前</button>' +
-              (p.source === 'url' ? '<button class="btn" data-upd="' + esc(p.id) + '">' + I.refresh + '</button>' : '') +
-              '<button class="btn danger" data-del="' + esc(p.id) + '">删除</button>' +
+              '<button class="btn primary sm" data-use="' + esc(p.id) + '">设为当前</button>' +
+              '<button class="btn sm" data-edit="' + esc(p.id) + '">编辑</button>' +
+              (p.source === 'url' ? '<button class="btn sm" data-upd="' + esc(p.id) + '">' + I.refresh + '</button>' : '') +
+              '<button class="btn danger sm" data-del="' + esc(p.id) + '">删除</button>' +
             '</div>' +
           '</div>'
         ).join('') +
@@ -763,11 +1243,13 @@ function paintSubs(c) {
     '<div class="page">' +
       '<div class="subs-grid">' + activeCard + importCard + '</div>' +
       othersCard +
-      '<div class="card set-row"><div><b>自动更新订阅</b><div class="sb">每 24 小时在后台自动拉取一次带链接的订阅</div></div><button class="switch' + (autoUpdate ? ' on' : '') + '" id="swAutoUpdate"><i></i></button></div>' +
+      '<div class="card set-row"><div><b>自动更新订阅</b><div class="sb">按订阅更新间隔（默认每 24 小时）在后台自动拉取最新配置</div></div><button class="switch' + (autoUpdate ? ' on' : '') + '" id="swAutoUpdate"><i></i></button></div>' +
     '</div>';
 
   const upd = document.getElementById('updActive');
   if (upd) upd.onclick = () => updateProfile(active.id, upd);
+  const editActive = document.getElementById('editActive');
+  if (editActive) editActive.onclick = () => { S.editingProfile = (S.editingProfile === active.id ? null : active.id); paintSubs(c); };
   const reselect = document.getElementById('reselectActive');
   if (reselect) reselect.onclick = () => importLocalFile();
   const delActive = document.getElementById('delActive');
@@ -778,8 +1260,29 @@ function paintSubs(c) {
     const r = await act(() => Bridge.call('set_setting', 'auto_update', !autoUpdate));
     if (r) { await refreshState(); paintSubs(c); }
   };
+  const saveEdit = document.getElementById('saveEditProf');
+  if (saveEdit) {
+    saveEdit.onclick = async () => {
+      const pid = S.editingProfile;
+      const nm = (document.getElementById('editName').value || '').trim();
+      const u = (document.getElementById('editUrl').value || '').trim();
+      const r = await act(() => Bridge.call('edit_profile', pid, nm, u));
+      if (r && r.ok) {
+        S.editingProfile = null;
+        toast('已保存修改');
+        await refreshState();
+        await refreshSubsView();
+      } else if (r && r.error) toast(r.error, true);
+    };
+    document.getElementById('cancelEditProf').onclick = () => { S.editingProfile = null; paintSubs(c); };
+  }
   if (othersCard) {
     c.querySelectorAll('[data-use]').forEach(b => b.onclick = () => selectProfile(b.getAttribute('data-use')));
+    c.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => {
+      const pid = b.getAttribute('data-edit');
+      S.editingProfile = (S.editingProfile === pid ? null : pid);
+      paintSubs(c);
+    });
     c.querySelectorAll('[data-upd]').forEach(b => b.onclick = () => updateProfile(b.getAttribute('data-upd'), b));
     c.querySelectorAll('[data-del]').forEach(b => b.onclick = () => deleteProfile(b.getAttribute('data-del')));
   }
@@ -794,20 +1297,20 @@ async function refreshSubsView() {
 async function importUrl() {
   const urlEl = document.getElementById('subUrl');
   const nameEl = document.getElementById('subName');
+  const viaProxy = !!(document.getElementById('importViaProxy') && document.getElementById('importViaProxy').checked);
   const url = (urlEl.value || '').trim();
   if (!url) { toast('请先粘贴订阅链接', true); return; }
   if (!/^https?:\/\//i.test(url)) { toast('订阅链接需以 http:// 或 https:// 开头', true); return; }
   const btn = document.getElementById('importUrl');
   btn.disabled = true; btn.textContent = '导入中…';
-  const r = await act(() => Bridge.call('import_profile_url', url, (nameEl.value || '').trim()));
+  const r = await act(() => Bridge.call('import_profile_url', url, (nameEl.value || '').trim(), viaProxy ? true : null));
   if (r && r.ok) { toast('订阅导入成功'); await loadProxies(); await refreshState(); await refreshSubsView(); }
   else if (r && r.error) toast(r.error, true);
   if (document.getElementById('importUrl')) { btn.disabled = false; btn.textContent = '从链接导入'; }
 }
 async function importLocalFile() {
   const r = await act(() => Bridge.call('import_profile_file'));
-  if (!r) return;
-  if (r.canceled) return;
+  if (!r || r.canceled) return;
   if (r.ok) { toast('配置导入成功'); await loadProxies(); await refreshState(); await refreshSubsView(); }
   else if (r.error) toast(r.error, true);
 }
@@ -839,40 +1342,86 @@ async function deleteProfile(id) {
 /* ================= settings ================= */
 function enterSettings(c) {
   paintSettings(c);
+  Bridge.call('get_geodata_status').then(r => {
+    if (r && Array.isArray(r.files)) {
+      S.geoFiles = r.files;
+      if (S.page === 'settings') paintSettings(c);
+    }
+  }).catch(() => {});
 }
 function paintSettings(c) {
   const st = S.state;
   if (!st) { c.innerHTML = '<div class="page"><div class="card"><div class="empty">加载中…</div></div></div>'; return; }
   const s = st.settings || {};
+  const listenHost = s.allow_lan ? '0.0.0.0' : '127.0.0.1';
+  const curTheme = s.theme || 'light';
+
+  const tunRow = IS_AND ? '' :
+    '<div class="srow"><div><b>TUN 虚拟网卡模式</b><div class="sb">接管不支持系统代理的应用（游戏、终端、WSL、UDP），需管理员权限' + (st.is_admin ? ' · 当前已具备权限' : '') + '</div></div>' +
+      '<div style="display:flex;gap:8px;align-items:center">' +
+        (!st.is_admin ? '<button class="btn sm" id="btnAdmin">提权重启</button>' : '') +
+        '<button class="switch' + (s.tun_mode ? ' on' : '') + '" id="swTun"><i></i></button>' +
+      '</div></div>';
+
   const startCard = IS_AND ? '' :
       '<div class="card">' +
-        '<div class="card-h"><h3>启动</h3></div>' +
+        '<div class="card-h"><h3>启动与托盘</h3></div>' +
         '<div class="srow"><div><b>开机自启</b><div class="sb">登录 Windows 后自动运行 Clash Lite</div></div><button class="switch' + (s.auto_start ? ' on' : '') + '" id="swAutoStart"><i></i></button></div>' +
+        '<div class="srow"><div><b>启动时自动开启系统代理</b><div class="sb">内核就绪后自动启用系统代理，适合配合开机自启使用</div></div><button class="switch' + (s.auto_system_proxy ? ' on' : '') + '" id="swAutoSys"><i></i></button></div>' +
         '<div class="srow"><div><b>启动时最小化到托盘</b><div class="sb">不弹出主窗口，只显示右下角托盘图标</div></div><button class="switch' + (s.start_hidden ? ' on' : '') + '" id="swStartHidden"><i></i></button></div>' +
         '<div class="srow"><div><b>关闭窗口时最小化到托盘</b><div class="sb">点 × 不退出程序，内核继续在后台运行</div></div><button class="switch' + (s.close_to_tray ? ' on' : '') + '" id="swCloseToTray"><i></i></button></div>' +
+        '<div class="srow"><div><b>关联 clash:// 一键导入协议</b><div class="sb">在浏览器点击机场「一键导入 Clash」时自动唤起本程序导入订阅</div></div><button class="switch' + (s.url_scheme ? ' on' : '') + '" id="swUrlScheme"><i></i></button></div>' +
       '</div>';
+
+  const appMode = s.app_proxy_mode || 'all';
+  const appListSaved = Array.isArray(s.app_proxy_list) ? s.app_proxy_list : [];
+  const appModeText = appMode === 'blacklist' ? ('绕过 ' + appListSaved.length + ' 个应用') : (appMode === 'whitelist' ? ('仅代理 ' + appListSaved.length + ' 个应用') : '代理全部应用');
+  const androidAppCard = !IS_AND ? '' :
+      '<div class="card">' +
+        '<div class="card-h"><h3>分应用代理</h3><span class="pill pill-ghost">' + esc(appModeText) + '</span></div>' +
+        '<div class="srow"><div><b>应用分流模式</b><div class="sb">控制哪些 App 走 VPN（银行/国内网购可加入绕过名单）</div></div>' +
+          '<button class="btn sm" id="toggleAppPicker">' + (S.appPickerOpen ? '收起列表' : '配置应用') + '</button></div>' +
+        (S.appPickerOpen ? '<div class="app-picker" id="appPickerBody"></div>' : '') +
+      '</div>';
+
+  const geoPills = (S.geoFiles || []).map(f =>
+    f.exists
+      ? '<span class="pill pill-ok">' + esc(f.name) + ' · ' + fmtBytes(f.size) + '</span>'
+      : '<span class="pill pill-ghost">' + esc(f.name) + ' · 未安装</span>'
+  ).join('');
+
   const openBtn = IS_AND ? '' : '<button class="btn" id="openData">打开</button>';
   c.innerHTML =
     '<div class="page"><div class="set-grid">' +
       '<div class="card">' +
         '<div class="card-h"><h3>代理</h3></div>' +
-        '<div class="srow"><div><b>混合端口</b><div class="sb">' + (IS_AND ? 'HTTP 与 SOCKS5 共用端口（127.0.0.1），修改后自动重启内核' : 'HTTP 与 SOCKS5 共用端口（127.0.0.1），修改后自动重启内核') + '</div></div>' +
+        '<div class="srow"><div><b>混合端口</b><div class="sb">HTTP 与 SOCKS5 共用端口（' + listenHost + ':' + esc(st.mixed_port) + '），修改后自动重启内核</div></div>' +
           '<div style="display:flex;gap:6px;align-items:center"><input class="text-input" id="portInput" style="width:74px;text-align:center;padding:6px 8px" value="' + esc(st.mixed_port) + '"><button class="btn" id="portApply">应用</button></div></div>' +
-        '<div class="srow"><div><b>' + (IS_AND ? 'VPN 代理' : '系统代理') + '</b><div class="sb">' + (IS_AND ? '开启后通过 VPN 接管本机全部流量（首次需系统授权）' : '自动设置 Windows 系统代理，退出时恢复原设置') + '</div></div><button class="switch' + (st.system_proxy ? ' on' : '') + '" id="swSys" ' + (st.core_running ? '' : 'disabled') + '><i></i></button></div>' +
-        '<div class="srow"><div><b>允许局域网连接</b><div class="sb">让同一 Wi-Fi 下的手机等设备共享代理（重启内核后生效）</div></div><button class="switch' + (s.allow_lan ? ' on' : '') + '" id="swLan"><i></i></button></div>' +
-        '<div class="srow"><div><b>极简规则</b><div class="sb">忽略订阅自带分流，仅保留 内网/国内直连 + 其余代理（7 条），修改后自动重启内核</div></div><button class="switch' + (s.simple_rules ? ' on' : '') + '" id="swSimpleRules"><i></i></button></div>' +
+        '<div class="srow"><div><b>' + (IS_AND ? 'VPN 代理' : '系统代理') + '</b><div class="sb">' + (IS_AND ? '开启后通过 VPN 接管本机全部流量（含 IPv6，首次需授权）' : '自动设置 Windows 系统代理，退出时恢复原设置') + '</div></div><button class="switch' + (st.system_proxy ? ' on' : '') + '" id="swSys" ' + (st.core_running ? '' : 'disabled') + '><i></i></button></div>' +
+        tunRow +
+        '<div class="srow"><div><b>允许局域网连接</b><div class="sb">绑定 0.0.0.0 供同一 Wi-Fi 下的设备共享代理（仅限可信局域网）</div></div><button class="switch' + (s.allow_lan ? ' on' : '') + '" id="swLan"><i></i></button></div>' +
+        '<div class="srow"><div><b>极简规则</b><div class="sb">忽略订阅自带分流，仅保留内网/国内直连 + 其余代理（7 条），修改后自动热重载</div></div><button class="switch' + (s.simple_rules ? ' on' : '') + '" id="swSimpleRules"><i></i></button></div>' +
       '</div>' +
       startCard +
+      androidAppCard +
       '<div class="card">' +
-        '<div class="card-h"><h3>内核</h3></div>' +
-        '<div class="srow"><div><b>mihomo 内核</b><div class="sb" id="coreInfo">' + (st.core_running ? '运行中' : '未运行') + ' · ' + esc(st.core_version || '—') + '</div></div>' +
+        '<div class="card-h"><h3>内核与外观</h3></div>' +
+        '<div class="srow"><div><b>界面主题</b><div class="sb">支持浅色「云白」、深色「夜蓝」或跟随系统</div></div>' +
+          '<div class="seg" id="themeSeg">' +
+            '<button data-theme="light" class="' + (curTheme === 'light' ? 'on' : '') + '">浅色</button>' +
+            '<button data-theme="dark" class="' + (curTheme === 'dark' ? 'on' : '') + '">深色</button>' +
+            '<button data-theme="system" class="' + (curTheme === 'system' ? 'on' : '') + '">自动</button>' +
+          '</div></div>' +
+        '<div class="srow"><div><b>mihomo 内核</b><div class="sb" id="coreInfo">' + (st.core_running ? '运行中' : '未运行') + ' · ' + esc(st.core_version || '—') + (st.controller_port ? ' · 控制端口 ' + esc(st.controller_port) : '') + '</div></div>' +
           '<div style="display:flex;gap:8px"><button class="btn" id="restartCore">重启内核</button></div></div>' +
+        '<div class="srow"><div><b>Geo 规则数据库</b><div class="sb">支持 GEOIP / GEOSITE 现代分流规则，更新时自动走本地代理</div>' + (geoPills ? '<div class="geo-pills">' + geoPills + '</div>' : '') + '</div>' +
+          '<button class="btn' + (S.updatingGeo ? ' spin' : '') + '" id="updateGeo"' + (S.updatingGeo ? ' disabled' : '') + '>' + I.refresh + (S.updatingGeo ? '更新中…' : '更新 Geo') + '</button></div>' +
         '<div class="srow"><div><b>数据目录</b><div class="sb">配置文件、日志与运行缓存</div></div>' +
           '<div style="display:flex;gap:8px;align-items:center"><span class="val" style="max-width:220px;overflow:hidden;text-overflow:ellipsis">' + esc(s.data_dir || '') + '</span>' + openBtn + '</div></div>' +
       '</div>' +
       '<div class="card">' +
         '<div class="card-h"><h3>关于</h3></div>' +
-        '<div class="srow"><div><b>Clash Lite</b><div class="sb">v0.1 · 界面风格「云白」</div></div><span class="val">' + (IS_AND ? 'Android 版' : 'Windows 桌面版') + '</span></div>' +
+        '<div class="srow"><div><b>Clash Lite</b><div class="sb">v0.1 · 双端共用轻量界面</div></div><span class="val">' + (IS_AND ? 'Android 版' : 'Windows 桌面版') + '</span></div>' +
         '<div class="srow"><div><b>配置文件位置</b><div class="sb">订阅与设置都保存在数据目录，可整体备份迁移</div></div></div>' +
       '</div>' +
     '</div></div>';
@@ -884,6 +1433,15 @@ function paintSettings(c) {
     const r = await act(() => Bridge.call('set_port', v));
     if (r) { if (r.ok) { toast('端口已切换为 ' + v); await refreshState(); paintSettings(c); } else toast(r.error || '设置失败', true); }
   };
+  document.getElementById('themeSeg').addEventListener('click', async e => {
+    const b = e.target.closest('[data-theme]');
+    if (!b) return;
+    const th = b.getAttribute('data-theme');
+    applyTheme(th);
+    const r = await act(() => Bridge.call('set_theme', th));
+    if (r && r.ok) { await refreshState(); paintSettings(c); }
+  });
+
   const bindSw = (id, key) => {
     const el = document.getElementById(id);
     if (el) el.onclick = async () => {
@@ -892,30 +1450,154 @@ function paintSettings(c) {
       if (r) {
         if (r.ok) {
           if (key === 'simple_rules') toast(!cur ? '极简规则已开启，规则已精简为 7 条' : '已恢复订阅原规则');
+          if (key === 'tun_mode') toast(!cur ? 'TUN 虚拟网卡模式已开启' : 'TUN 虚拟网卡模式已关闭');
+          if (key === 'url_scheme') toast(!cur ? '已关联 clash:// 一键导入协议' : '已取消 clash:// 协议关联');
           await refreshState(); paintSettings(c);
         } else toast(r.error || '设置失败', true);
       }
     };
   };
   bindSw('swLan', 'allow_lan');
+  bindSw('swTun', 'tun_mode');
   bindSw('swAutoStart', 'auto_start');
+  bindSw('swAutoSys', 'auto_system_proxy');
   bindSw('swStartHidden', 'start_hidden');
   bindSw('swCloseToTray', 'close_to_tray');
   bindSw('swSimpleRules', 'simple_rules');
+  bindSw('swUrlScheme', 'url_scheme');
+
+  const geoBtn = document.getElementById('updateGeo');
+  if (geoBtn) {
+    geoBtn.onclick = async () => {
+      if (S.updatingGeo) return;
+      S.updatingGeo = true;
+      paintSettings(c);
+      try {
+        const r = await act(() => Bridge.call('update_geodata'));
+        if (r && r.ok) toast('已更新: ' + (r.updated || []).join(', '));
+        else if (r && r.error) toast(r.error, true);
+        const stGeo = await Bridge.call('get_geodata_status').catch(() => null);
+        if (stGeo && Array.isArray(stGeo.files)) S.geoFiles = stGeo.files;
+      } finally {
+        S.updatingGeo = false;
+        if (S.page === 'settings') paintSettings(c);
+      }
+    };
+  }
+
+  const btnAdmin = document.getElementById('btnAdmin');
+  if (btnAdmin) {
+    btnAdmin.onclick = async () => {
+      const r = await act(() => Bridge.call('restart_as_admin'));
+      if (r && !r.ok && r.error) toast(r.error, true);
+    };
+  }
+
   document.getElementById('restartCore').onclick = async () => {
     const b = document.getElementById('restartCore');
     b.disabled = true; b.textContent = '重启中…';
     const r = await act(() => Bridge.call('restart_core'));
     if (r && r.ok) toast('内核已重启');
+    else if (r && r.error) toast(r.error, true);
     await refreshState();
     if (S.page === 'settings') paintSettings(c);
   };
   const openDataEl = document.getElementById('openData');
   if (openDataEl) openDataEl.onclick = () => Bridge.call('open_data_dir').catch(() => {});
+
+  if (IS_AND) {
+    const togApp = document.getElementById('toggleAppPicker');
+    if (togApp) {
+      togApp.onclick = async () => {
+        S.appPickerOpen = !S.appPickerOpen;
+        if (S.appPickerOpen) {
+          S.appModeDraft = appMode;
+          S.appSelectedDraft = new Set(appListSaved);
+          paintSettings(c);
+          if (!S.installedApps) {
+            const res = await act(() => Bridge.call('get_installed_apps'));
+            S.installedApps = (res && res.apps) || [];
+          }
+          paintAppPicker(c);
+        } else {
+          paintSettings(c);
+        }
+      };
+    }
+    if (S.appPickerOpen) paintAppPicker(c);
+  }
+}
+
+function paintAppPicker(c) {
+  const box = document.getElementById('appPickerBody');
+  if (!box) return;
+  if (!S.installedApps) {
+    box.innerHTML = '<div class="empty" style="padding:14px">正在读取已安装应用…</div>';
+    return;
+  }
+  const q = S.appSearch.trim().toLowerCase();
+  const filtered = S.installedApps.filter(a => !q || a.name.toLowerCase().includes(q) || a.pkg.toLowerCase().includes(q));
+  box.innerHTML =
+    '<div class="seg" id="appModeSeg">' +
+      '<button data-am="all" class="' + (S.appModeDraft === 'all' ? 'on' : '') + '">全部代理</button>' +
+      '<button data-am="blacklist" class="' + (S.appModeDraft === 'blacklist' ? 'on' : '') + '">绕过所选</button>' +
+      '<button data-am="whitelist" class="' + (S.appModeDraft === 'whitelist' ? 'on' : '') + '">仅代理所选</button>' +
+    '</div>' +
+    (S.appModeDraft !== 'all'
+      ? '<div class="search" style="width:100%">' + I.search + '<input id="appSearchInput" placeholder="搜索应用名或包名…" value="' + esc(S.appSearch) + '"></div>' +
+        '<div class="app-list" id="appListRows">' +
+          (filtered.map(a =>
+            '<label class="app-row"><input type="checkbox" data-pkg="' + esc(a.pkg) + '"' + (S.appSelectedDraft.has(a.pkg) ? ' checked' : '') + '><span>' + esc(a.name) + '</span><small>' + esc(a.pkg) + '</small></label>'
+          ).join('') || '<div class="empty" style="padding:14px">没有匹配的应用</div>') +
+        '</div>'
+      : '') +
+    '<div class="import-row" style="margin-top:2px">' +
+      '<button class="btn primary sm" id="saveAppProxy">保存并应用</button>' +
+      '<span class="mut" style="font-size:11px">已选 ' + S.appSelectedDraft.size + ' 个应用</span>' +
+    '</div>';
+
+  box.querySelector('#appModeSeg').addEventListener('click', e => {
+    const b = e.target.closest('[data-am]');
+    if (!b) return;
+    S.appModeDraft = b.getAttribute('data-am');
+    paintAppPicker(c);
+  });
+  const searchInp = box.querySelector('#appSearchInput');
+  if (searchInp) {
+    searchInp.addEventListener('input', e => {
+      S.appSearch = e.target.value;
+      const pos = e.target.selectionStart;
+      paintAppPicker(c);
+      const next = document.getElementById('appSearchInput');
+      if (next) { next.focus(); try { next.setSelectionRange(pos, pos); } catch (_) {} }
+    });
+  }
+  const rowsEl = box.querySelector('#appListRows');
+  if (rowsEl) {
+    rowsEl.addEventListener('change', e => {
+      const cb = e.target.closest('[data-pkg]');
+      if (!cb) return;
+      const pkg = cb.getAttribute('data-pkg');
+      if (cb.checked) S.appSelectedDraft.add(pkg);
+      else S.appSelectedDraft.delete(pkg);
+      const cnt = box.querySelector('.import-row .mut');
+      if (cnt) cnt.textContent = '已选 ' + S.appSelectedDraft.size + ' 个应用';
+    });
+  }
+  box.querySelector('#saveAppProxy').onclick = async () => {
+    const r = await act(() => Bridge.call('set_app_proxy', S.appModeDraft, Array.from(S.appSelectedDraft)));
+    if (r && r.ok) {
+      toast('分应用代理设置已保存');
+      S.appPickerOpen = false;
+      await refreshState();
+      paintSettings(c);
+    } else if (r && r.error) toast(r.error, true);
+  };
 }
 
 /* ================= live state ================= */
 let liveTimer = null;
+let liveInflight = false;
 async function loadProxies() {
   S.proxies = await act(() => Bridge.call('get_proxies'));
 }
@@ -924,26 +1606,38 @@ async function refreshState() {
     const st = await Bridge.call('get_state');
     if (!st) return;
     S.state = st;
+    if (st.settings && st.settings.theme) applyTheme(st.settings.theme);
     paintSide();
     if (S.page === 'overview') paintOverview();
     if (S.page === 'settings' && document.getElementById('restartCore')) {
       const ci = document.getElementById('coreInfo');
-      if (ci) ci.textContent = (st.core_running ? '运行中' : '未运行') + ' · ' + (st.core_version || '—');
+      if (ci) ci.textContent = (st.core_running ? '运行中' : '未运行') + ' · ' + (st.core_version || '—') + (st.controller_port ? ' · 控制端口 ' + st.controller_port : '');
     }
   } catch (e) { /* keep silent during polling */ }
 }
 function startLive() {
   if (liveTimer) clearInterval(liveTimer);
   liveTimer = setInterval(async () => {
-    await refreshState();
-    if (S.state && S.state.core_running && (!S.proxies || !S.proxies.groups || !S.proxies.groups.length)) {
-      await loadProxies();
-      if (S.page === 'nodes') paintNodes();
-      if (S.page === 'overview') paintOverview();
+    if (document.hidden || liveInflight) return;
+    liveInflight = true;
+    try {
+      await refreshState();
+      if (S.state && S.state.core_running && (!S.proxies || !S.proxies.groups || !S.proxies.groups.length)) {
+        await loadProxies();
+        if (S.page === 'nodes') paintNodesShell();
+        if (S.page === 'overview') paintOverview();
+      }
+      if (S.page === 'conns') await refreshConns();
+      if (S.page === 'logs') await refreshLogs(false);
+    } finally {
+      liveInflight = false;
     }
-    if (S.page === 'conns') await refreshConns();
   }, 1000);
 }
+document.addEventListener('visibilitychange', () => {
+  Bridge.call('set_ui_visible', !document.hidden).catch(() => {});
+  if (!document.hidden) refreshState();
+});
 
 /* ================= boot ================= */
 async function boot() {

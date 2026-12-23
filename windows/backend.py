@@ -1,6 +1,7 @@
-"""Clash Lite Windows 后端：内核进程管理、mihomo REST 客户端、订阅管理、系统代理。
+"""Clash Lite Windows 后端：内核进程管理、mihomo REST 客户端、订阅管理、系统代理、TUN 与日志。
 所有供前端调用的方法统一返回可 JSON 序列化的 dict。"""
 import base64
+import ctypes
 import json
 import logging
 import os
@@ -34,17 +35,65 @@ DEFAULT_SETTINGS = {
     'mode': 'rule',
     'allow_lan': False,
     'auto_start': False,
+    'auto_system_proxy': False,
     'close_to_tray': True,
     'start_hidden': False,
     'auto_update': True,
     'simple_rules': False,
+    'tun_mode': False,
     'system_proxy': False,
+    'theme': 'light',
+    'custom_rules': [],
 }
-ALLOWED_SETTINGS = {'allow_lan', 'auto_start', 'close_to_tray', 'start_hidden', 'auto_update', 'simple_rules'}
+ALLOWED_SETTINGS = {
+    'allow_lan', 'auto_start', 'auto_system_proxy',
+    'close_to_tray', 'start_hidden', 'auto_update',
+    'simple_rules', 'tun_mode', 'url_scheme',
+}
 MODES = ('rule', 'global', 'direct')
+THEMES = ('light', 'dark', 'system')
 GROUP_TYPES = ('Selector', 'URLTest', 'Fallback', 'LoadBalance', 'Relay', 'Compatible', 'Pass')
 DELAY_URL = 'http://www.gstatic.com/generate_204'
 AUTO_UPDATE_INTERVAL = 24 * 3600
+
+GEODATA_SOURCES = (
+    ('geoip.metadb', 'https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geoip.metadb'),
+    ('geosite.dat', 'https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geosite.dat'),
+    ('Country.mmdb', 'https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/country.mmdb'),
+)
+GEODATA_TRACKED = ('Country.mmdb', 'geoip.metadb', 'geosite.dat', 'ASN.mmdb')
+
+FAKE_IP_FILTER = [
+    '*.lan',
+    '*.local',
+    '*.localhost',
+    'localhost.ptlogin2.qq.com',
+    'localhost.sec.qq.com',
+    '*.msftconnecttest.com',
+    '*.msftncsi.com',
+    'captive.apple.com',
+    'connectivitycheck.gstatic.com',
+    'connectivitycheck.platform.hicloud.com',
+    'detectportal.firefox.com',
+    'time.*.com',
+    'time.*.gov',
+    'time.*.edu.cn',
+    'time.*.apple.com',
+    'time-ios.apple.com',
+    'ntp.*.com',
+    '*.ntp.org.cn',
+    '+.pool.ntp.org',
+    'stun.*.*',
+    'stun.*.*.*',
+    '+.stun.*.*',
+    '+.stun.*.*.*',
+    '*.mcdn.bilivideo.cn',
+    'lens.l.google.com',
+    '*.srv.nintendo.net',
+    '*.stun.playstation.net',
+    'xbox.*.microsoft.com',
+    '*.xboxlive.com',
+]
 
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -57,8 +106,25 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER_NR = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
 
+def _make_proxy_opener(port):
+    proxy_url = f'http://127.0.0.1:{int(port)}'
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({'http': proxy_url, 'https': proxy_url}),
+        _NoRedirect(),
+    )
+
+
 def _open_direct(req, timeout=10.0):
     return _OPENER.open(req, timeout=timeout)
+
+
+def _is_admin():
+    if os.name != 'nt':
+        return False
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
 
 
 def _last_delay(proxy_obj):
@@ -70,10 +136,10 @@ def _last_delay(proxy_obj):
     return int(d) if d is not None else None
 
 
-def _port_free(port):
+def _port_free(port, host='127.0.0.1'):
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        s.bind(('127.0.0.1', port))
+        s.bind((host, int(port)))
         return True
     except OSError:
         return False
@@ -81,32 +147,241 @@ def _port_free(port):
         s.close()
 
 
+def _b64_decode_str(s):
+    b64 = re.sub(r'\s+', '', s or '')
+    b64 = b64.replace('-', '+').replace('_', '/')
+    b64 += '=' * (-len(b64) % 4)
+    return base64.b64decode(b64).decode('utf-8', 'ignore')
+
+
+def _parse_uri_node(line, idx):
+    """把常见单节点分享链接 (ss/trojan/vmess/vless/hy2) 转为 mihomo proxy 字典。"""
+    line = line.strip()
+    if not line or '://' not in line:
+        return None
+    scheme = line.split('://', 1)[0].lower()
+    try:
+        if scheme == 'vmess':
+            data = json.loads(_b64_decode_str(line[8:]))
+            name = str(data.get('ps') or f'vmess-{idx}').strip()
+            node = {
+                'name': name,
+                'type': 'vmess',
+                'server': str(data['add']),
+                'port': int(data['port']),
+                'uuid': str(data['id']),
+                'alterId': int(data.get('aid') or 0),
+                'cipher': str(data.get('scy') or 'auto'),
+                'udp': True,
+            }
+            if str(data.get('tls', '')).lower() in ('tls', '1', 'true'):
+                node['tls'] = True
+                if data.get('sni'):
+                    node['servername'] = str(data['sni'])
+            net = str(data.get('net') or 'tcp').lower()
+            if net == 'ws':
+                node['network'] = 'ws'
+                ws_opts = {'path': str(data.get('path') or '/')}
+                if data.get('host'):
+                    ws_opts['headers'] = {'Host': str(data['host'])}
+                node['ws-opts'] = ws_opts
+            elif net == 'grpc':
+                node['network'] = 'grpc'
+                if data.get('path'):
+                    node['grpc-opts'] = {'grpc-service-name': str(data['path'])}
+            return node
+
+        u = urllib.parse.urlsplit(line)
+        qs = urllib.parse.parse_qs(u.query)
+        q1 = lambda k, default='': (qs.get(k) or [default])[0]
+        name = urllib.parse.unquote(u.fragment or '').strip() or f'{scheme}-{idx}'
+
+        if scheme == 'ss':
+            userinfo = urllib.parse.unquote(u.username or '')
+            password = urllib.parse.unquote(u.password or '') if u.password is not None else ''
+            host = u.hostname
+            port = u.port
+            if not host:
+                # SIP002 / legacy ss://base64(method:pass@host:port)#name
+                decoded = _b64_decode_str(line[5:].split('#', 1)[0].split('?', 1)[0])
+                m = re.match(r'^([^:]+):(.+)@([^:]+):(\d+)$', decoded)
+                if not m:
+                    return None
+                cipher, password, host, port = m.group(1), m.group(2), m.group(3), int(m.group(4))
+            else:
+                if password:
+                    cipher = userinfo
+                else:
+                    dec = _b64_decode_str(userinfo)
+                    if ':' not in dec:
+                        return None
+                    cipher, password = dec.split(':', 1)
+            return {
+                'name': name,
+                'type': 'ss',
+                'server': host,
+                'port': int(port),
+                'cipher': cipher,
+                'password': password,
+                'udp': True,
+            }
+
+        if scheme == 'trojan':
+            if not u.hostname or not u.port or not u.username:
+                return None
+            node = {
+                'name': name,
+                'type': 'trojan',
+                'server': u.hostname,
+                'port': int(u.port),
+                'password': urllib.parse.unquote(u.username),
+                'udp': True,
+            }
+            sni = q1('sni') or q1('peer')
+            if sni:
+                node['sni'] = sni
+            if q1('allowInsecure') in ('1', 'true') or q1('insecure') in ('1', 'true'):
+                node['skip-cert-verify'] = True
+            if q1('type') == 'ws':
+                node['network'] = 'ws'
+                ws_opts = {'path': q1('path', '/')}
+                if q1('host'):
+                    ws_opts['headers'] = {'Host': q1('host')}
+                node['ws-opts'] = ws_opts
+            return node
+
+        if scheme == 'vless':
+            if not u.hostname or not u.port or not u.username:
+                return None
+            sec = q1('security').lower()
+            node = {
+                'name': name,
+                'type': 'vless',
+                'server': u.hostname,
+                'port': int(u.port),
+                'uuid': urllib.parse.unquote(u.username),
+                'udp': True,
+                'tls': sec in ('tls', 'reality'),
+            }
+            if q1('flow'):
+                node['flow'] = q1('flow')
+            if q1('sni'):
+                node['servername'] = q1('sni')
+            if q1('fp'):
+                node['client-fingerprint'] = q1('fp')
+            if sec == 'reality':
+                node['reality-opts'] = {'public-key': q1('pbk'), 'short-id': q1('sid')}
+            net = q1('type', 'tcp').lower()
+            if net == 'ws':
+                node['network'] = 'ws'
+                ws_opts = {'path': q1('path', '/')}
+                if q1('host'):
+                    ws_opts['headers'] = {'Host': q1('host')}
+                node['ws-opts'] = ws_opts
+            elif net == 'grpc':
+                node['network'] = 'grpc'
+                if q1('serviceName'):
+                    node['grpc-opts'] = {'grpc-service-name': q1('serviceName')}
+            return node
+
+        if scheme in ('hysteria2', 'hy2'):
+            if not u.hostname or not u.port or not u.username:
+                return None
+            node = {
+                'name': name,
+                'type': 'hysteria2',
+                'server': u.hostname,
+                'port': int(u.port),
+                'password': urllib.parse.unquote(u.username),
+            }
+            if q1('sni'):
+                node['sni'] = q1('sni')
+            if q1('insecure') in ('1', 'true'):
+                node['skip-cert-verify'] = True
+            if q1('obfs'):
+                node['obfs'] = q1('obfs')
+                if q1('obfs-password'):
+                    node['obfs-password'] = q1('obfs-password')
+            return node
+    except Exception:
+        return None
+    return None
+
+
+def _try_convert_uri_list(text):
+    """兼容通用 Base64/纯文本节点分享链接订阅，自动生成标准 Clash YAML。"""
+    lines = [ln.strip() for ln in (text or '').splitlines() if ln.strip()]
+    if not lines:
+        return None
+    proxies = []
+    seen = set()
+    for i, ln in enumerate(lines, 1):
+        nd = _parse_uri_node(ln, i)
+        if not nd:
+            continue
+        base_name = nd['name'] or f'node-{i}'
+        nm = base_name
+        k = 2
+        while nm in seen:
+            nm = f'{base_name} #{k}'
+            k += 1
+        seen.add(nm)
+        nd['name'] = nm
+        proxies.append(nd)
+    if not proxies:
+        return None
+    names = [p['name'] for p in proxies]
+    cfg = {
+        'proxies': proxies,
+        'proxy-groups': [
+            {'name': 'Proxy', 'type': 'select', 'proxies': ['Auto'] + names + ['DIRECT']},
+            {'name': 'Auto', 'type': 'url-test', 'proxies': names, 'url': DELAY_URL, 'interval': 300},
+        ],
+        'rules': SIMPLE_RULES_HEAD + ['MATCH,Proxy'],
+    }
+    return cfg, yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False)
+
+
 def _parse_profile_text(text):
-    """解析 Clash 订阅文本（兼容 base64 编码的订阅），返回 (yaml_text, stats)。"""
-    raw = text or ''
+    """解析 Clash 订阅文本（兼容 UTF-8 BOM、JSON、Base64 Clash YAML 及通用节点 URI 列表）。"""
+    raw = (text or '').lstrip('\ufeff')
     cfg = None
     try:
         cfg = yaml.safe_load(raw)
     except Exception:
         cfg = None
     if not (isinstance(cfg, dict) and (cfg.get('proxies') or cfg.get('proxy-providers'))):
-        try:
-            b64 = re.sub(r'\s+', '', raw)
-            b64 += '=' * (-len(b64) % 4)
-            decoded = base64.b64decode(b64).decode('utf-8', 'ignore')
-            cfg2 = yaml.safe_load(decoded)
-            if isinstance(cfg2, dict) and (cfg2.get('proxies') or cfg2.get('proxy-providers')):
-                cfg = cfg2
-                raw = decoded
-        except Exception:
-            pass
+        # 尝试纯文本 URI 列表
+        conv = _try_convert_uri_list(raw)
+        if conv:
+            cfg, raw = conv
+        else:
+            # 尝试 Base64 解码后再按 YAML 或 URI 列表解析
+            try:
+                decoded = _b64_decode_str(raw).lstrip('\ufeff')
+                cfg2 = None
+                try:
+                    cfg2 = yaml.safe_load(decoded)
+                except Exception:
+                    cfg2 = None
+                if isinstance(cfg2, dict) and (cfg2.get('proxies') or cfg2.get('proxy-providers')):
+                    cfg = cfg2
+                    raw = decoded
+                else:
+                    conv2 = _try_convert_uri_list(decoded)
+                    if conv2:
+                        cfg, raw = conv2
+            except Exception:
+                pass
     if not (isinstance(cfg, dict) and (cfg.get('proxies') or cfg.get('proxy-providers'))):
         raise ValueError('不是有效的 Clash 订阅（未找到 proxies 配置）')
     proxies = cfg.get('proxies') or []
+    providers = cfg.get('proxy-providers') or {}
     groups = [g.get('name') for g in (cfg.get('proxy-groups') or []) if isinstance(g, dict) and g.get('name')]
     rules = cfg.get('rules') or []
     stats = {
         'node_count': len(proxies),
+        'provider_count': len(providers) if isinstance(providers, dict) else 0,
         'rule_count': len(rules),
         'group_count': len(groups),
         'groups': groups[:6],
@@ -159,10 +434,48 @@ def _name_from_cd(cd):
     return ''
 
 
+def _parse_userinfo(hdr):
+    """解析 Subscription-Userinfo 响应头（upload / download / total / expire）。"""
+    if not hdr:
+        return None
+    out = {}
+    for part in str(hdr).split(';'):
+        if '=' not in part:
+            continue
+        k, v = part.split('=', 1)
+        k = k.strip().lower()
+        if k in ('upload', 'download', 'total', 'expire'):
+            try:
+                out[k] = int(float(v.strip()))
+            except ValueError:
+                pass
+    return out or None
+
+
+def _clean_custom_rules(raw_rules):
+    out = []
+    if isinstance(raw_rules, str):
+        lines = raw_rules.splitlines()
+    elif isinstance(raw_rules, list):
+        lines = raw_rules
+    else:
+        return out
+    for ln in lines:
+        s = str(ln).strip()
+        if not s or s.startswith('#'):
+            continue
+        if s.startswith('- '):
+            s = s[2:].strip().strip('\'"')
+        if ',' in s:
+            out.append(s)
+    return out
+
+
 class Backend:
     def __init__(self):
         self._window = None
         self._force_close = None
+        self._on_status_change = None
         paths.ensure_dirs()
         self._lock = threading.RLock()
         self.settings = self._load_settings()
@@ -177,9 +490,24 @@ class Backend:
         self.traffic = {'up': 0, 'down': 0, 'up_rate': 0, 'down_rate': 0}
         self._pts = deque(maxlen=60)
         self._stat = {'conn': 0, 'tcp': 0, 'udp': 0}
+        self._active_conns_map = {}
+        self._closed_conns = deque(maxlen=100)
         self._last_totals = None
         self._last_tick = None
+        self._last_proxies_refresh = 0.0
+        self._core_started_at = 0.0
+        self._crash_count = 0
+        self._next_restart_at = 0.0
+        self._ui_visible = True
         self._stop = threading.Event()
+
+    def _notify_tray(self):
+        cb = self._on_status_change
+        if cb is not None:
+            try:
+                cb()
+            except Exception:
+                pass
 
     # ---------------- persistence ----------------
     def _load_settings(self):
@@ -200,6 +528,9 @@ class Backend:
             s['mixed_port'], s['controller_port'] = 7897, 9097
         if s.get('mode') not in MODES:
             s['mode'] = 'rule'
+        if s.get('theme') not in THEMES:
+            s['theme'] = 'light'
+        s['custom_rules'] = _clean_custom_rules(s.get('custom_rules') or [])
         if not s.get('secret'):
             s['secret'] = secrets.token_hex(16)
             self._write_settings(s)
@@ -243,10 +574,12 @@ class Backend:
 
     # ---------------- mihomo REST ----------------
     def _api(self, method, path, body=None, timeout=3.0):
-        port = int(self.settings['controller_port'])
+        with self._lock:
+            port = int(self.settings['controller_port'])
+            secret = self.settings['secret']
         url = f'http://127.0.0.1:{port}{path}'
         data = json.dumps(body).encode('utf-8') if body is not None else None
-        headers = {'Authorization': 'Bearer ' + self.settings['secret']}
+        headers = {'Authorization': 'Bearer ' + secret}
         if data is not None:
             headers['Content-Type'] = 'application/json'
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
@@ -254,37 +587,63 @@ class Backend:
             raw = r.read()
         return json.loads(raw.decode('utf-8')) if raw else {}
 
+    def _build_group_obj(self, name, p, proxies):
+        items = []
+        for n in (p.get('all') or []):
+            q = proxies.get(n) or {}
+            items.append({
+                'name': n,
+                'type': q.get('type', ''),
+                'delay': _last_delay(q),
+                'selected': n == p.get('now'),
+                'leaf': q.get('type', '') not in GROUP_TYPES,
+            })
+        return {
+            'name': name,
+            'type': p.get('type', ''),
+            'selectable': p.get('type') == 'Selector',
+            'is_global': name == 'GLOBAL',
+            'now': p.get('now'),
+            'items': items,
+        }
+
     def _refresh_proxies(self):
         try:
             raw = self._api('GET', '/proxies', timeout=2.0)
         except Exception:
             return
         proxies = raw.get('proxies') or {}
-        self.proxies_raw = proxies
-        groups = []
-        for name, p in proxies.items():
-            if name == 'GLOBAL' or not isinstance(p, dict):
+        global_obj = proxies.get('GLOBAL') if isinstance(proxies.get('GLOBAL'), dict) else None
+        global_order = [n for n in ((global_obj or {}).get('all') or []) if isinstance(proxies.get(n), dict) and 'all' in proxies[n]]
+
+        seen = set()
+        ordered_names = []
+        for n in global_order:
+            if n != 'GLOBAL' and n not in seen:
+                seen.add(n)
+                ordered_names.append(n)
+        for n, p in proxies.items():
+            if n == 'GLOBAL' or n in seen or not isinstance(p, dict) or 'all' not in p:
                 continue
-            if 'all' not in p:
-                continue
-            items = []
-            for n in (p.get('all') or []):
-                q = proxies.get(n) or {}
-                items.append({
-                    'name': n,
-                    'type': q.get('type', ''),
-                    'delay': _last_delay(q),
-                    'selected': n == p.get('now'),
-                    'leaf': q.get('type', '') not in GROUP_TYPES,
-                })
-            groups.append({
-                'name': name,
-                'type': p.get('type', ''),
-                'selectable': p.get('type') == 'Selector',
-                'now': p.get('now'),
-                'items': items,
-            })
-        self._proxies_snap = {'groups': groups}
+            seen.add(n)
+            ordered_names.append(n)
+
+        groups = [self._build_group_obj(n, proxies[n], proxies) for n in ordered_names]
+        if global_obj and 'all' in global_obj:
+            groups.append(self._build_group_obj('GLOBAL', global_obj, proxies))
+
+        # 统计实际节点总数（兼容 proxy-providers）
+        leaf_count = sum(
+            1 for n, p in proxies.items()
+            if isinstance(p, dict) and 'all' not in p and p.get('type') not in ('Direct', 'Reject', 'RejectDrop', 'Compatible', 'Pass')
+        )
+        with self._lock:
+            self.proxies_raw = proxies
+            self._proxies_snap = {'groups': groups}
+            self._last_proxies_refresh = time.time()
+            item = self._active_item()
+            if item and leaf_count > 0 and item.get('provider_count', 0) > 0 and item.get('node_count', 0) != leaf_count:
+                item['node_count'] = leaf_count
 
     # ---------------- core lifecycle ----------------
     def _ensure_geodata(self):
@@ -292,7 +651,13 @@ class Backend:
         if (rt / 'geoip.metadb').exists() or (rt / 'Country.mmdb').exists():
             return
         home = Path(os.environ.get('USERPROFILE', ''))
-        for cand in (home / '.config' / 'clash' / 'Country.mmdb', paths.DATA_DIR / 'Country.mmdb'):
+        candidates = (
+            paths.BUNDLED_MMDB,
+            paths.DEV_MMDB,
+            home / '.config' / 'clash' / 'Country.mmdb',
+            paths.DATA_DIR / 'Country.mmdb',
+        )
+        for cand in candidates:
             try:
                 if cand.exists():
                     shutil.copy2(cand, rt / 'Country.mmdb')
@@ -300,6 +665,29 @@ class Backend:
                     return
             except OSError as e:
                 log.warning('复制 GeoIP 失败: %s', e)
+
+    def _ensure_controller_port(self):
+        """确保 controller_port 不与 mixed_port 冲突且未被本机其他程序占用。"""
+        mixed = int(self.settings['mixed_port'])
+        cur = int(self.settings['controller_port'])
+        if cur != mixed and 1024 <= cur <= 65535 and _port_free(cur, '127.0.0.1'):
+            return cur
+        for cand in range(9097, 9200):
+            if cand != mixed and _port_free(cand, '127.0.0.1'):
+                log.info('控制端口 %s 不可用，自动切换至 %s', cur, cand)
+                self.settings['controller_port'] = cand
+                self._save_settings()
+                return cand
+        # 最后退回系统临时端口
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            s.bind(('127.0.0.1', 0))
+            cand = s.getsockname()[1]
+        finally:
+            s.close()
+        self.settings['controller_port'] = cand
+        self._save_settings()
+        return cand
 
     def _build_runtime_config(self):
         item = self._active_item()
@@ -309,7 +697,8 @@ class Backend:
         if not src.exists():
             return False, '订阅文件丢失，请重新导入'
         try:
-            base = yaml.safe_load(src.read_text(encoding='utf-8', errors='ignore')) or {}
+            raw_text = src.read_text(encoding='utf-8', errors='ignore').lstrip('\ufeff')
+            base = yaml.safe_load(raw_text) or {}
         except Exception as e:
             return False, f'订阅文件解析失败: {e}'
         if not isinstance(base, dict) or not (base.get('proxies') or base.get('proxy-providers')):
@@ -326,21 +715,54 @@ class Backend:
         cfg['log-level'] = 'info'
         cfg['external-controller'] = f"127.0.0.1:{int(self.settings['controller_port'])}"
         cfg['secret'] = self.settings['secret']
+        cfg.setdefault('unified-delay', True)
+        cfg.setdefault('tcp-concurrent', True)
+        cfg.setdefault('find-process-mode', 'strict')
         prof = cfg.get('profile') if isinstance(cfg.get('profile'), dict) else {}
         prof.update({'store-selected': True, 'store-fake-ip': True})
         cfg['profile'] = prof
-        cfg['tun'] = {'enable': False}
-        cfg['geodata-mode'] = False
-        cfg['geo-auto-update'] = False
-        cfg['find-process-mode'] = 'off'
+
+        if self.settings.get('tun_mode'):
+            cfg['tun'] = {
+                'enable': True,
+                'stack': 'mixed',
+                'auto-route': True,
+                'auto-detect-interface': True,
+                'dns-hijack': ['any:53'],
+            }
+            dns_cfg = cfg.get('dns') if isinstance(cfg.get('dns'), dict) else {}
+            dns_cfg = dict(dns_cfg)
+            dns_cfg['enable'] = True
+            dns_cfg.setdefault('enhanced-mode', 'fake-ip')
+            dns_cfg.setdefault('fake-ip-range', '198.18.0.1/16')
+            dns_cfg.setdefault('default-nameserver', ['223.5.5.5', '119.29.29.29'])
+            dns_cfg.setdefault('nameserver', ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query'])
+            existing_filter = dns_cfg.get('fake-ip-filter')
+            if not isinstance(existing_filter, list) or not existing_filter:
+                dns_cfg['fake-ip-filter'] = list(FAKE_IP_FILTER)
+            cfg['dns'] = dns_cfg
+        else:
+            cfg['tun'] = {'enable': False}
+
+        # 保留订阅原有的 geodata-mode / rule-providers 支持，未配置时默认关闭自动下载以免无网阻塞
+        cfg.setdefault('geo-auto-update', False)
+
         if self.settings.get('simple_rules'):
-            cfg['rules'] = _build_simple_rules(base)
+            rules = _build_simple_rules(base)
             cfg.pop('rule-providers', None)
             cfg.pop('sub-rules', None)
+        else:
+            rules = list(cfg.get('rules') or [])
+
+        custom_rules = _clean_custom_rules(self.settings.get('custom_rules') or [])
+        if custom_rules:
+            rules = custom_rules + rules
+        cfg['rules'] = rules
+
         paths.RUNTIME_CONFIG.write_text(yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False), encoding='utf-8')
         return True, ''
 
-    def _tail_core_log(self, n=400):
+    def _tail_core_log(self, n=600):
         try:
             p = paths.LOGS_DIR / 'core.log'
             raw = p.read_bytes()[-n:]
@@ -400,6 +822,11 @@ class Backend:
             self._want_core = False
             if not paths.CORE_EXE.exists():
                 return False, '缺少内核文件 mihomo.exe'
+            if self.settings.get('tun_mode') and not _is_admin():
+                log.warning('TUN 模式需要管理员权限，自动回退为普通模式')
+                self.settings['tun_mode'] = False
+                self._save_settings()
+            self._ensure_controller_port()
             ok, err = self._build_runtime_config()
             if not ok:
                 return False, err
@@ -447,17 +874,44 @@ class Backend:
                 return False, '内核启动失败' + (f'：{tail}' if tail else '')
             self.core_alive = True
             self._want_core = True
+            self._core_started_at = time.time()
             self._last_totals = None
             self._last_tick = None
             self._refresh_proxies()
             item = self._active_item()
             if item:
                 self._apply_selected(item)
-            log.info('内核已启动，版本 %s，混合端口 %s', self.core_version, self.settings['mixed_port'])
+            log.info('内核已启动，版本 %s，混合端口 %s，控制端口 %s，TUN=%s',
+                     self.core_version, self.settings['mixed_port'], self.settings['controller_port'], self.settings.get('tun_mode'))
+            self._notify_tray()
+            return True, ''
+
+    def reload_core(self):
+        """优先通过 mihomo PUT /configs?force=true 毫秒级热重载配置，不可用时自动退回重启内核。"""
+        with self._lock:
+            if not (self.core_alive and self._proc is not None and self._proc.poll() is None):
+                return self.start_core()
+            ok, err = self._build_runtime_config()
+            if not ok:
+                return False, err
+            self._ensure_geodata()
+            try:
+                self._api('PUT', '/configs?force=true', {'path': str(paths.RUNTIME_CONFIG)}, timeout=6.0)
+            except Exception as e:
+                log.info('热重载失败 (%s)，回退到重启内核', e)
+                return self.start_core()
+            self._refresh_proxies()
+            item = self._active_item()
+            if item:
+                self._apply_selected(item)
+            log.info('内核配置已热重载（无需重启进程）')
+            self._notify_tray()
             return True, ''
 
     def restart_core(self):
         with self._lock:
+            self._crash_count = 0
+            self._next_restart_at = 0.0
             was_sys = bool(self.settings.get('system_proxy'))
             ok, err = self.start_core()
             if not ok:
@@ -477,58 +931,95 @@ class Backend:
             return {'ok': True}
 
     # ---------------- sampler / watchdog ----------------
-    def _push_point(self, up, down):
-        with self._lock:
-            self._pts.append([up, down])
+    def set_ui_visible(self, visible):
+        self._ui_visible = bool(visible)
+        return {'ok': True}
 
     def _tick(self):
-        p = self._proc
-        want = self._want_core
-        if want and p is not None and p.poll() is not None:
-            rc = p.returncode
-            log.warning('内核异常退出 (code=%s)，稍后自动重启', rc)
-            self.core_alive = False
-            time.sleep(1.5)
-            with self._lock:
-                if not self._want_core:
+        now = time.time()
+        with self._lock:
+            p = self._proc
+            want = self._want_core
+            alive_flag = self.core_alive
+            if want and p is not None and p.poll() is not None:
+                rc = p.returncode
+                self.core_alive = False
+                if now - self._core_started_at > 60:
+                    self._crash_count = 0
+                if self._crash_count >= 5:
+                    log.error('内核连续崩溃 %d 次，已暂停自动重启（请查看日志后手动重启）', self._crash_count)
+                    self._want_core = False
                     return
+                if now < self._next_restart_at:
+                    return
+                delay = min(30.0, 1.5 * (2 ** self._crash_count))
+                self._crash_count += 1
+                self._next_restart_at = now + delay
+                log.warning('内核异常退出 (code=%s)，第 %d 次自动重启', rc, self._crash_count)
                 ok, err = self.start_core()
                 if not ok:
                     log.error('内核自动重启失败: %s', err)
-            return
-        running = bool(want and p is not None and p.poll() is None and self.core_alive)
-        if not running:
-            if not (want and p is not None and p.poll() is None):
-                self.core_alive = False
-                self.traffic.update({'up_rate': 0, 'down_rate': 0})
-                self._push_point(0, 0)
-                self._stat = {'conn': 0, 'tcp': 0, 'udp': 0}
-                self._last_totals = None
-            return
+                return
+            running = bool(want and p is not None and p.poll() is None and alive_flag)
+            if not running:
+                if not (want and p is not None and p.poll() is None):
+                    self.core_alive = False
+                    self.traffic.update({'up_rate': 0, 'down_rate': 0})
+                    self._pts.append([0, 0])
+                    self._stat = {'conn': 0, 'tcp': 0, 'udp': 0}
+                    self._last_totals = None
+                return
+            need_proxies = (now - self._last_proxies_refresh) >= 10.0
+
+        # 网络 IO 全部放在锁外执行，避免阻塞前端 API
         try:
             c = self._api('GET', '/connections', timeout=1.2)
         except Exception:
-            self._push_point(0, 0)
-            self.traffic.update({'up_rate': 0, 'down_rate': 0})
+            with self._lock:
+                self._pts.append([0, 0])
+                self.traffic.update({'up_rate': 0, 'down_rate': 0})
             return
+
         now_t = time.time()
         down = int(c.get('downloadTotal') or 0)
         up = int(c.get('uploadTotal') or 0)
         conns = c.get('connections') or []
         tcp = sum(1 for x in conns if (x.get('metadata') or {}).get('network') == 'tcp')
-        self._stat = {'conn': len(conns), 'tcp': tcp, 'udp': len(conns) - tcp}
-        dr = ur = 0.0
-        if self._last_totals is not None and self._last_tick is not None and now_t > self._last_tick:
-            pu, pd = self._last_totals
-            if down >= pd and up >= pu:
-                dt = now_t - self._last_tick
-                dr = (down - pd) / dt
-                ur = (up - pu) / dt
-        self._last_totals = (up, down)
-        self._last_tick = now_t
-        self.traffic = {'up': up, 'down': down, 'up_rate': ur, 'down_rate': dr}
-        self._push_point(int(round(ur)), int(round(dr)))
-        self._refresh_proxies()
+
+        with self._lock:
+            if not self.core_alive:
+                return
+            # 追踪已关闭的历史连接（最多保留 100 条）
+            cur_map = {}
+            for x in conns:
+                cid = x.get('id')
+                if cid:
+                    cur_map[cid] = x
+            if self._active_conns_map:
+                closed_ms = int(now_t * 1000)
+                for cid, prev in self._active_conns_map.items():
+                    if cid not in cur_map:
+                        snap_c = dict(prev)
+                        snap_c['closedAt'] = closed_ms
+                        self._closed_conns.appendleft(snap_c)
+            self._active_conns_map = cur_map
+            self._stat = {'conn': len(conns), 'tcp': tcp, 'udp': len(conns) - tcp}
+            dr = ur = 0.0
+            if self._last_totals is not None and self._last_tick is not None and now_t > self._last_tick:
+                pu, pd = self._last_totals
+                if down >= pd and up >= pu:
+                    dt = now_t - self._last_tick
+                    dr = (down - pd) / dt
+                    ur = (up - pu) / dt
+            self._last_totals = (up, down)
+            self._last_tick = now_t
+            self.traffic = {'up': up, 'down': down, 'up_rate': ur, 'down_rate': dr}
+            self._pts.append([int(round(ur)), int(round(dr))])
+            if now_t - self._core_started_at > 60:
+                self._crash_count = 0
+
+        if need_proxies:
+            self._refresh_proxies()
 
     def _sampler_loop(self):
         while not self._stop.is_set():
@@ -537,7 +1028,8 @@ class Backend:
                 self._tick()
             except Exception as e:
                 log.debug('sampler 异常: %s', e)
-            self._stop.wait(max(0.2, 1.0 - (time.time() - t0)))
+            interval = 1.0 if self._ui_visible else 3.0
+            self._stop.wait(max(0.2, interval - (time.time() - t0)))
 
     def _autoupdate_loop(self):
         while not self._stop.is_set():
@@ -550,7 +1042,8 @@ class Backend:
                 item = self._active_item()
                 if not item or item.get('source') != 'url' or not item.get('url'):
                     continue
-                if time.time() - float(item.get('updated_at') or 0) < AUTO_UPDATE_INTERVAL:
+                interval = int(item.get('update_interval') or 0) * 3600 or AUTO_UPDATE_INTERVAL
+                if time.time() - float(item.get('updated_at') or 0) < interval:
                     continue
                 log.info('自动更新订阅: %s', item.get('name'))
                 self.update_profile(item['id'])
@@ -575,6 +1068,10 @@ class Backend:
             ok, err = self.start_core()
             if not ok:
                 log.error('启动时内核启动失败: %s', err)
+            elif self.settings.get('auto_system_proxy'):
+                r = self.set_system_proxy(True)
+                if r.get('ok'):
+                    log.info('已按设置自动开启系统代理')
         threading.Thread(target=self._sampler_loop, daemon=True, name='sampler').start()
         threading.Thread(target=self._autoupdate_loop, daemon=True, name='autoupdate').start()
 
@@ -593,37 +1090,47 @@ class Backend:
 
     # ---------------- state / proxies ----------------
     def get_state(self):
-        st = self.settings
-        snap = self._proxies_snap or {'groups': []}
-        groups = snap.get('groups') or []
-        cur = None
-        grp = next((g for g in groups if g.get('selectable')), groups[0] if groups else None)
-        if grp and grp.get('now'):
-            now = grp['now']
-            it = next((i for i in grp.get('items', []) if i['name'] == now), None)
-            delay = it['delay'] if it else None
-            if delay is None:
-                delay = _last_delay(self.proxies_raw.get(now) or {})
-            cur = {'group': grp['name'], 'name': now, 'type': (it or {}).get('type', ''), 'delay': delay}
-        item = self._active_item()
-        profile = None
-        if item:
-            profile = {
-                'id': item.get('id'), 'name': item.get('name'), 'source': item.get('source', 'file'),
-                'node_count': item.get('node_count', 0), 'rule_count': item.get('rule_count', 0),
-                'group_count': item.get('group_count', 0), 'groups': item.get('groups', []),
-                'updated_at': item.get('updated_at', 0),
-            }
-        running = bool(self.core_alive and self._proc is not None and self._proc.poll() is None)
-        tr = self.traffic
         with self._lock:
+            st = dict(self.settings)
+            snap = self._proxies_snap or {'groups': []}
+            groups = snap.get('groups') or []
+            mode = st.get('mode', 'rule')
+            cur = None
+            if mode == 'global':
+                grp = next((g for g in groups if g.get('is_global')), None)
+            else:
+                grp = next((g for g in groups if g.get('selectable') and not g.get('is_global')), None)
+                if grp is None:
+                    grp = next((g for g in groups if not g.get('is_global')), groups[0] if groups else None)
+            if grp and grp.get('now'):
+                now = grp['now']
+                it = next((i for i in grp.get('items', []) if i['name'] == now), None)
+                delay = it['delay'] if it else None
+                if delay is None:
+                    delay = _last_delay(self.proxies_raw.get(now) or {})
+                cur = {'group': grp['name'], 'name': now, 'type': (it or {}).get('type', ''), 'delay': delay}
+            item = self._active_item()
+            profile = None
+            if item:
+                profile = {
+                    'id': item.get('id'), 'name': item.get('name'), 'source': item.get('source', 'file'),
+                    'node_count': item.get('node_count', 0), 'provider_count': item.get('provider_count', 0),
+                    'rule_count': item.get('rule_count', 0), 'group_count': item.get('group_count', 0),
+                    'groups': item.get('groups', []), 'updated_at': item.get('updated_at', 0),
+                    'userinfo': item.get('userinfo'),
+                }
+            running = bool(self.core_alive and self._proc is not None and self._proc.poll() is None)
+            tr = dict(self.traffic)
             pts = list(self._pts)
+            stat = dict(self._stat)
         return {
             'core_running': running,
             'core_version': self.core_version if running else '',
-            'mode': st.get('mode', 'rule'),
+            'mode': mode,
             'system_proxy': bool(st.get('system_proxy')),
             'mixed_port': int(st.get('mixed_port', 7897)),
+            'controller_port': int(st.get('controller_port', 9097)),
+            'is_admin': _is_admin(),
             'profile': profile,
             'current_node': cur,
             'traffic': {
@@ -631,16 +1138,21 @@ class Backend:
                 'up_rate': tr.get('up_rate', 0), 'down_rate': tr.get('down_rate', 0),
                 'points': pts,
             },
-            'conn_count': self._stat.get('conn', 0),
-            'tcp': self._stat.get('tcp', 0),
-            'udp': self._stat.get('udp', 0),
+            'conn_count': stat.get('conn', 0),
+            'tcp': stat.get('tcp', 0),
+            'udp': stat.get('udp', 0),
             'settings': {
                 'allow_lan': bool(st.get('allow_lan')),
                 'auto_start': bool(st.get('auto_start')),
+                'auto_system_proxy': bool(st.get('auto_system_proxy')),
                 'close_to_tray': bool(st.get('close_to_tray')),
                 'start_hidden': bool(st.get('start_hidden')),
                 'auto_update': bool(st.get('auto_update')),
                 'simple_rules': bool(st.get('simple_rules')),
+                'tun_mode': bool(st.get('tun_mode')),
+                'url_scheme': sysproxy.is_url_scheme_registered(),
+                'theme': st.get('theme', 'light'),
+                'custom_rule_count': len(st.get('custom_rules') or []),
                 'data_dir': str(paths.DATA_DIR),
             },
         }
@@ -649,22 +1161,28 @@ class Backend:
         if not (self._proxies_snap or {}).get('groups'):
             if self.core_alive:
                 self._refresh_proxies()
-        snap = self._proxies_snap or {'groups': []}
-        # 去掉内部字段 leaf
-        groups = []
-        for g in snap.get('groups', []):
-            groups.append({
-                'name': g['name'], 'type': g['type'], 'selectable': g['selectable'], 'now': g.get('now'),
-                'items': [{'name': i['name'], 'type': i.get('type', ''), 'delay': i.get('delay'), 'selected': i.get('selected', False)} for i in g.get('items', [])],
-            })
+        with self._lock:
+            snap = self._proxies_snap or {'groups': []}
+            groups = []
+            for g in snap.get('groups', []):
+                groups.append({
+                    'name': g['name'], 'type': g['type'], 'selectable': g['selectable'],
+                    'is_global': bool(g.get('is_global')), 'now': g.get('now'),
+                    'items': [
+                        {'name': i['name'], 'type': i.get('type', ''), 'delay': i.get('delay'),
+                         'selected': i.get('selected', False), 'leaf': bool(i.get('leaf'))}
+                        for i in g.get('items', [])
+                    ],
+                })
         return {'groups': groups}
 
     def select_proxy(self, group, name):
         try:
             if not self.core_alive:
                 return {'ok': False, 'error': '内核未运行'}
-            snap = self._proxies_snap or {'groups': []}
-            grp = next((g for g in snap.get('groups', []) if g['name'] == group), None)
+            with self._lock:
+                snap = self._proxies_snap or {'groups': []}
+                grp = next((g for g in snap.get('groups', []) if g['name'] == group), None)
             if not grp:
                 return {'ok': False, 'error': '分组不存在'}
             if not grp.get('selectable'):
@@ -686,26 +1204,47 @@ class Backend:
         except Exception:
             return 0
 
+    def test_node_delay(self, name):
+        try:
+            if not self.core_alive:
+                return {'ok': False, 'error': '内核未运行'}
+            delay = self._test_one(str(name))
+            self._refresh_proxies()
+            return {'ok': True, 'delay': delay}
+        except Exception as e:
+            return {'ok': False, 'error': f'测速失败: {e}'}
+
     def test_delay(self, group_name):
         try:
             if not self.core_alive:
                 return {'ok': False, 'error': '内核未运行'}
-            snap = self._proxies_snap or {'groups': []}
-            grp = next((g for g in snap.get('groups', []) if g['name'] == group_name), None)
+            with self._lock:
+                snap = self._proxies_snap or {'groups': []}
+                grp = next((g for g in snap.get('groups', []) if g['name'] == group_name), None)
             if not grp:
                 return {'ok': False, 'error': '分组不存在'}
             names = [i['name'] for i in grp.get('items', []) if i.get('leaf')]
             if not names:
                 return {'ok': False, 'error': '没有可测速的节点'}
             delays = {}
-            with ThreadPoolExecutor(max_workers=8) as ex:
-                futs = {ex.submit(self._test_one, n): n for n in names}
-                for f in as_completed(futs):
-                    n = futs[f]
-                    try:
-                        delays[n] = f.result()
-                    except Exception:
-                        delays[n] = 0
+            # 优先使用 mihomo 原生分组并发测速 API
+            try:
+                q = urllib.parse.urlencode({'timeout': 3000, 'url': DELAY_URL})
+                res = self._api('GET', f'/group/{urllib.parse.quote(group_name, safe="")}/delay?{q}', timeout=8.0)
+                if isinstance(res, dict) and res:
+                    for n in names:
+                        delays[n] = int(res.get(n) or 0)
+            except Exception:
+                delays = {}
+            if not delays:
+                with ThreadPoolExecutor(max_workers=8) as ex:
+                    futs = {ex.submit(self._test_one, n): n for n in names}
+                    for f in as_completed(futs):
+                        n = futs[f]
+                        try:
+                            delays[n] = f.result()
+                        except Exception:
+                            delays[n] = 0
             self._refresh_proxies()
             return {'ok': True, 'delays': delays}
         except Exception as e:
@@ -718,25 +1257,66 @@ class Backend:
             if not self.core_alive:
                 return {'ok': False, 'error': '内核未运行'}
             self._api('PATCH', '/configs', {'mode': mode})
-            self.settings['mode'] = mode
-            self._save_settings()
+            with self._lock:
+                self.settings['mode'] = mode
+                self._save_settings()
+            self._notify_tray()
             return {'ok': True}
         except Exception as e:
             return {'ok': False, 'error': f'切换模式失败: {e}'}
 
-    # ---------------- connections / rules ----------------
-    def get_connections(self):
+    # ---------------- providers / connections / rules / logs ----------------
+    def get_providers(self):
         if not self.core_alive:
-            return {'connections': [], 'downloadTotal': 0, 'uploadTotal': 0}
+            return {'providers': []}
+        try:
+            r = self._api('GET', '/providers/proxies', timeout=2.5)
+            raw = r.get('providers') or {}
+            out = []
+            for name, p in raw.items():
+                if not isinstance(p, dict) or p.get('vehicleType') == 'Compatible':
+                    continue
+                out.append({
+                    'name': name,
+                    'count': len(p.get('proxies') or []),
+                    'vehicle': p.get('vehicleType', ''),
+                    'updated_at': p.get('updatedAt', ''),
+                    'userinfo': p.get('subscriptionInfo'),
+                })
+            return {'providers': out}
+        except Exception:
+            return {'providers': []}
+
+    def update_provider(self, name):
+        try:
+            if not self.core_alive:
+                return {'ok': False, 'error': '内核未运行'}
+            self._api('PUT', '/providers/proxies/' + urllib.parse.quote(str(name), safe=''), timeout=20.0)
+            self._refresh_proxies()
+            return {'ok': True}
+        except Exception as e:
+            return {'ok': False, 'error': f'更新节点集失败: {e}'}
+
+    def get_connections(self):
+        with self._lock:
+            closed = list(self._closed_conns)
+        if not self.core_alive:
+            return {'connections': [], 'closed': closed, 'downloadTotal': 0, 'uploadTotal': 0}
         try:
             c = self._api('GET', '/connections', timeout=1.5)
             return {
                 'connections': c.get('connections') or [],
+                'closed': closed,
                 'downloadTotal': int(c.get('downloadTotal') or 0),
                 'uploadTotal': int(c.get('uploadTotal') or 0),
             }
         except Exception:
-            return {'connections': [], 'downloadTotal': 0, 'uploadTotal': 0}
+            return {'connections': [], 'closed': closed, 'downloadTotal': 0, 'uploadTotal': 0}
+
+    def clear_closed_connections(self):
+        with self._lock:
+            self._closed_conns.clear()
+        return {'ok': True}
 
     def close_all_connections(self):
         try:
@@ -766,6 +1346,122 @@ class Backend:
         except Exception:
             return {'rules': []}
 
+    def get_custom_rules(self):
+        with self._lock:
+            return {'rules': list(self.settings.get('custom_rules') or [])}
+
+    def set_custom_rules(self, text):
+        cleaned = _clean_custom_rules(text)
+        with self._lock:
+            old = list(self.settings.get('custom_rules') or [])
+            self.settings['custom_rules'] = cleaned
+            self._save_settings()
+            if self._active_item():
+                ok, err = self.reload_core()
+                if not ok:
+                    self.settings['custom_rules'] = old
+                    self._save_settings()
+                    self.reload_core()
+                    return {'ok': False, 'error': err}
+        return {'ok': True, 'count': len(cleaned)}
+
+    # ---------------- geodata management ----------------
+    def get_geodata_status(self):
+        rt = paths.RUNTIME_DIR
+        items = []
+        for name in GEODATA_TRACKED:
+            p = rt / name
+            if p.exists():
+                st = p.stat()
+                items.append({'name': name, 'exists': True, 'size': st.st_size, 'updated_at': int(st.st_mtime)})
+            else:
+                items.append({'name': name, 'exists': False, 'size': 0, 'updated_at': 0})
+        return {'files': items}
+
+    def _download_binary(self, url, limit=40 * 1024 * 1024):
+        with self._lock:
+            can_proxy = bool(self.core_alive)
+            port = int(self.settings['mixed_port'])
+        openers = ([_make_proxy_opener(port), _OPENER_NR] if can_proxy else [_OPENER_NR])
+        last_err = None
+        for opener in openers:
+            try:
+                cur = url
+                hops = 0
+                while True:
+                    req = urllib.request.Request(cur, headers={'User-Agent': 'clash.meta (clash-lite/0.1)', 'Accept': '*/*'})
+                    try:
+                        r = opener.open(req, timeout=30)
+                    except urllib.error.HTTPError as e:
+                        if e.code in (301, 302, 303, 307, 308):
+                            loc = e.headers.get('Location')
+                            e.close()
+                            if loc and hops < 5:
+                                cur = urllib.parse.urljoin(cur, loc)
+                                hops += 1
+                                continue
+                            raise ValueError('重定向过多')
+                        raise
+                    with r:
+                        raw = r.read(limit + 1)
+                    if len(raw) > limit:
+                        raise ValueError('文件超过上限')
+                    if len(raw) < 1024:
+                        raise ValueError('下载文件异常过小')
+                    return raw
+            except Exception as e:
+                last_err = e
+        raise last_err or RuntimeError('下载失败')
+
+    def update_geodata(self):
+        updated = []
+        errors = []
+        rt = paths.RUNTIME_DIR
+        rt.mkdir(parents=True, exist_ok=True)
+        for fname, url in GEODATA_SOURCES:
+            try:
+                raw = self._download_binary(url)
+                tmp = rt / (fname + '.tmp')
+                tmp.write_bytes(raw)
+                tmp.replace(rt / fname)
+                updated.append(fname)
+            except Exception as e:
+                errors.append(f'{fname}: {e}')
+        if not updated:
+            return {'ok': False, 'error': 'Geo 数据库更新失败: ' + '; '.join(errors)}
+        if self.core_alive:
+            try:
+                self._api('POST', '/configs/geo', {}, timeout=8.0)
+            except Exception:
+                self.reload_core()
+        return {'ok': True, 'updated': updated, 'errors': errors}
+
+    def get_logs(self, limit=300):
+        limit = max(20, min(1000, int(limit or 300)))
+        p = paths.LOGS_DIR / 'core.log'
+        if not p.exists():
+            return {'lines': []}
+        try:
+            size = p.stat().st_size
+            read_bytes = min(size, 256 * 1024)
+            with open(p, 'rb') as f:
+                if size > read_bytes:
+                    f.seek(size - read_bytes)
+                raw = f.read()
+            lines = [ln for ln in raw.decode('utf-8', 'ignore').replace('\r', '').split('\n') if ln.strip()]
+            return {'lines': lines[-limit:]}
+        except Exception as e:
+            return {'lines': [], 'error': str(e)}
+
+    def clear_logs(self):
+        p = paths.LOGS_DIR / 'core.log'
+        try:
+            with open(p, 'wb') as f:
+                f.truncate(0)
+            return {'ok': True}
+        except Exception as e:
+            return {'ok': False, 'error': str(e)}
+
     # ---------------- system proxy / settings ----------------
     def set_system_proxy(self, on):
         with self._lock:
@@ -780,6 +1476,7 @@ class Backend:
                     sysproxy.disable(paths.SYSPROXY_BACKUP)
                     self.settings['system_proxy'] = False
                 self._save_settings()
+                self._notify_tray()
                 return {'ok': True, 'system_proxy': self.settings['system_proxy']}
             except Exception as e:
                 return {'ok': False, 'error': f'系统代理设置失败: {e}'}
@@ -793,7 +1490,11 @@ class Backend:
             return {'ok': False, 'error': '端口需在 1024 ~ 65535 之间'}
         with self._lock:
             old = int(self.settings['mixed_port'])
-            if port != old and not _port_free(port):
+            ctrl = int(self.settings['controller_port'])
+            if port == ctrl:
+                return {'ok': False, 'error': f'端口 {port} 与控制端口冲突'}
+            bind_host = '0.0.0.0' if self.settings.get('allow_lan') else '127.0.0.1'
+            if port != old and (not _port_free(port, '127.0.0.1') or not _port_free(port, bind_host)):
                 return {'ok': False, 'error': f'端口 {port} 已被占用'}
             self.settings['mixed_port'] = port
             self._save_settings()
@@ -814,21 +1515,83 @@ class Backend:
         runner = str(pyw if pyw.exists() else exe)
         return f'"{runner}" "{Path(__file__).resolve().parent / "main.py"}"'
 
+    def set_theme(self, theme):
+        theme = str(theme or '').strip().lower()
+        if theme not in THEMES:
+            return {'ok': False, 'error': '无效的主题'}
+        with self._lock:
+            self.settings['theme'] = theme
+            self._save_settings()
+        return {'ok': True, 'theme': theme}
+
+    def _url_scheme_command(self):
+        if paths.is_frozen():
+            return f'"{sys.executable}" "%1"'
+        exe = Path(sys.executable)
+        pyw = exe.with_name('pythonw.exe')
+        runner = str(pyw if pyw.exists() else exe)
+        return f'"{runner}" "{Path(__file__).resolve().parent / "main.py"}" "%1"'
+
     def set_setting(self, key, value):
+        if key == 'theme':
+            return self.set_theme(value)
         if key not in ALLOWED_SETTINGS:
             return {'ok': False, 'error': '未知设置项'}
         value = bool(value)
         with self._lock:
+            if key == 'url_scheme':
+                if not sysproxy.set_url_scheme(value, self._url_scheme_command()):
+                    return {'ok': False, 'error': '写入 clash:// 协议关联失败'}
+                return {'ok': True}
             if key == 'auto_start':
                 if not sysproxy.set_autostart(value, self._autostart_command()):
                     return {'ok': False, 'error': '写入开机启动项失败'}
+            if key == 'tun_mode' and value and not _is_admin():
+                return {'ok': False, 'error': '开启 TUN 虚拟网卡需要管理员权限', 'need_admin': True}
+            old = self.settings.get(key)
             self.settings[key] = value
             self._save_settings()
-            if key in ('allow_lan', 'simple_rules') and self._active_item():
+            if key == 'simple_rules' and self._active_item():
+                ok, err = self.reload_core()
+                if not ok:
+                    self.settings[key] = old
+                    self._save_settings()
+                    self.reload_core()
+                    return {'ok': False, 'error': err}
+            elif key in ('allow_lan', 'tun_mode') and self._active_item():
                 r = self.restart_core()
                 if not r.get('ok'):
+                    self.settings[key] = old
+                    self._save_settings()
+                    self.restart_core()
                     return r
+            self._notify_tray()
             return {'ok': True}
+
+    def restart_as_admin(self):
+        """以管理员身份重新拉起当前程序（用于开启 Windows TUN 模式）。"""
+        if os.name != 'nt':
+            return {'ok': False, 'error': '仅支持 Windows'}
+        if _is_admin():
+            return {'ok': True, 'already_admin': True}
+        try:
+            if paths.is_frozen():
+                exe = sys.executable
+                params = '--show'
+            else:
+                exe = sys.executable
+                params = f'"{Path(__file__).resolve().parent / "main.py"}" --show'
+            self.shutdown()
+            rc = ctypes.windll.shell32.ShellExecuteW(None, 'runas', exe, params, str(paths.APP_ROOT), 1)
+            if rc <= 32:
+                return {'ok': False, 'error': '未获得管理员授权'}
+            if self._force_close is not None:
+                self._force_close()
+            if self._window is not None:
+                self._window.destroy()
+            return {'ok': True}
+        except Exception as e:
+            return {'ok': False, 'error': f'提权重启失败: {e}'}
 
     def open_data_dir(self):
         try:
@@ -838,13 +1601,13 @@ class Backend:
             return {'ok': False, 'error': str(e)}
 
     # ---------------- profiles ----------------
-    def _download_sub(self, url):
+    def _download_with_opener(self, opener, url):
         cur = url
         hops = 0
         while True:
             req = urllib.request.Request(cur, headers={'User-Agent': 'clash.meta (clash-lite/0.1)', 'Accept': '*/*'})
             try:
-                r = _OPENER_NR.open(req, timeout=20)
+                r = opener.open(req, timeout=20)
             except urllib.error.HTTPError as e:
                 if e.code in (301, 302, 303, 307, 308):
                     loc = e.headers.get('Location')
@@ -858,33 +1621,72 @@ class Backend:
             with r:
                 raw = r.read(8 * 1024 * 1024 + 1)
                 cd = r.headers.get('Content-Disposition', '') or ''
+                ui = _parse_userinfo(r.headers.get('Subscription-Userinfo', '') or '')
+                upd_iv = r.headers.get('profile-update-interval', '') or ''
             if len(raw) > 8 * 1024 * 1024:
                 raise ValueError('订阅内容超过 8MB 上限')
-            return raw.decode('utf-8', 'ignore'), cd
+            try:
+                iv_hours = int(str(upd_iv).strip()) if upd_iv else 0
+            except ValueError:
+                iv_hours = 0
+            return raw.decode('utf-8', 'ignore'), cd, ui, iv_hours
 
-    def _add_profile(self, name, source, url, text, stats, selected=None):
+    def _download_sub(self, url, use_proxy=None):
+        """下载订阅；默认先直连，失败且内核运行时自动通过本地代理重试。"""
+        with self._lock:
+            can_proxy = bool(self.core_alive)
+            port = int(self.settings['mixed_port'])
+        if use_proxy is True and can_proxy:
+            return self._download_with_opener(_make_proxy_opener(port), url)
+        try:
+            return self._download_with_opener(_OPENER_NR, url)
+        except Exception as first_err:
+            if use_proxy is False or not can_proxy:
+                raise
+            log.info('直连拉取订阅失败 (%s)，自动回退通过本地代理 127.0.0.1:%s 重试', first_err, port)
+            return self._download_with_opener(_make_proxy_opener(port), url)
+
+    def _add_profile(self, name, source, url, text, stats, selected=None, userinfo=None, update_interval=0):
         with self._lock:
             pid = uuid.uuid4().hex[:8]
             fname = f'{pid}.yaml'
-            (paths.PROFILES_DIR / fname).write_text(text, encoding='utf-8')
-            item = {'id': pid, 'name': name, 'source': source, 'url': url or '', 'file': fname,
-                    'updated_at': int(time.time()), **stats}
+            dst = paths.PROFILES_DIR / fname
+            dst.write_text(text, encoding='utf-8')
+            old_active = self.index.get('active')
+            item = {
+                'id': pid, 'name': name, 'source': source, 'url': url or '', 'file': fname,
+                'updated_at': int(time.time()), **stats,
+            }
             if selected:
                 item['selected'] = selected
+            if userinfo:
+                item['userinfo'] = userinfo
+            if update_interval:
+                item['update_interval'] = update_interval
             self.index['items'].append(item)
             self.index['active'] = pid
             self._save_index()
-            ok, err = self.start_core()
+            ok, err = self.reload_core()
             if not ok:
+                # 完整回滚：移除损坏订阅并恢复原可用内核
+                self.index['items'] = [x for x in self.index['items'] if x.get('id') != pid]
+                self.index['active'] = old_active
+                self._save_index()
+                try:
+                    dst.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                if old_active:
+                    self.reload_core()
                 return {'ok': False, 'error': err or '内核启动失败'}
             return {'ok': True, 'id': pid}
 
-    def import_profile_url(self, url, name=''):
+    def import_profile_url(self, url, name='', use_proxy=None):
         url = (url or '').strip()
         if not re.match(r'^https?://', url, re.I):
             return {'ok': False, 'error': '订阅链接需以 http:// 或 https:// 开头'}
         try:
-            text, cd = self._download_sub(url)
+            text, cd, ui, iv = self._download_sub(url, use_proxy=use_proxy)
         except ValueError as e:
             return {'ok': False, 'error': str(e)}
         except urllib.error.URLError as e:
@@ -902,7 +1704,7 @@ class Backend:
                 name = urllib.parse.urlparse(url).hostname or '订阅'
             except Exception:
                 name = '订阅'
-        return self._add_profile(name[:64], 'url', url, text, stats)
+        return self._add_profile(name[:64], 'url', url, text, stats, userinfo=ui, update_interval=iv)
 
     def import_profile_path(self, path):
         try:
@@ -914,14 +1716,14 @@ class Backend:
         except Exception as e:
             return {'ok': False, 'error': f'导入失败: {e}'}
 
-    def update_profile(self, pid):
+    def update_profile(self, pid, use_proxy=None):
         item = self._find(pid)
         if not item:
             return {'ok': False, 'error': '订阅不存在'}
         if item.get('source') != 'url' or not item.get('url'):
             return {'ok': False, 'error': '本地文件订阅无法在线更新，请重新导入'}
         try:
-            text, _cd = self._download_sub(item['url'])
+            text, _cd, ui, iv = self._download_sub(item['url'], use_proxy=use_proxy)
         except ValueError as e:
             return {'ok': False, 'error': str(e)}
         except urllib.error.URLError as e:
@@ -936,15 +1738,45 @@ class Backend:
             cur = self._find(pid)
             if not cur:
                 return {'ok': False, 'error': '订阅不存在'}
-            (paths.PROFILES_DIR / cur['file']).write_text(text, encoding='utf-8')
+            target = paths.PROFILES_DIR / cur['file']
+            old_text = target.read_text(encoding='utf-8', errors='ignore') if target.exists() else ''
+            old_meta = dict(cur)
+            target.write_text(text, encoding='utf-8')
             cur.update(stats)
             cur['updated_at'] = int(time.time())
+            if ui:
+                cur['userinfo'] = ui
+            if iv:
+                cur['update_interval'] = iv
             self._save_index()
             if self.index.get('active') == pid:
-                ok, err = self.start_core()
+                ok, err = self.reload_core()
                 if not ok:
+                    target.write_text(old_text, encoding='utf-8')
+                    cur.clear()
+                    cur.update(old_meta)
+                    self._save_index()
+                    self.reload_core()
                     return {'ok': False, 'error': err or '内核启动失败'}
             return {'ok': True}
+
+    def edit_profile(self, pid, name, url=''):
+        name = (name or '').strip()[:64]
+        url = (url or '').strip()
+        if not name:
+            return {'ok': False, 'error': '名称不能为空'}
+        with self._lock:
+            item = self._find(pid)
+            if not item:
+                return {'ok': False, 'error': '订阅不存在'}
+            item['name'] = name
+            if url:
+                if not re.match(r'^https?://', url, re.I):
+                    return {'ok': False, 'error': '订阅链接需以 http:// 或 https:// 开头'}
+                item['url'] = url
+                item['source'] = 'url'
+            self._save_index()
+        return {'ok': True}
 
     def select_profile(self, pid):
         with self._lock:
@@ -954,10 +1786,12 @@ class Backend:
             old = self.index.get('active')
             self.index['active'] = pid
             self._save_index()
-            ok, err = self.start_core()
+            ok, err = self.reload_core()
             if not ok:
                 self.index['active'] = old
                 self._save_index()
+                if old:
+                    self.reload_core()
                 return {'ok': False, 'error': err or '内核启动失败'}
             if self.settings.get('system_proxy'):
                 try:
@@ -1001,15 +1835,18 @@ class Backend:
             return {'ok': True}
 
     def get_profiles(self):
-        aid = self.index.get('active')
-        out = []
-        for it in self.index.get('items', []):
-            out.append({
-                'id': it.get('id'), 'name': it.get('name'), 'source': it.get('source', 'file'),
-                'url': it.get('url', ''), 'node_count': it.get('node_count', 0),
-                'rule_count': it.get('rule_count', 0), 'updated_at': it.get('updated_at', 0),
-                'active': it.get('id') == aid,
-            })
+        with self._lock:
+            aid = self.index.get('active')
+            out = []
+            for it in self.index.get('items', []):
+                out.append({
+                    'id': it.get('id'), 'name': it.get('name'), 'source': it.get('source', 'file'),
+                    'url': it.get('url', ''), 'node_count': it.get('node_count', 0),
+                    'provider_count': it.get('provider_count', 0),
+                    'rule_count': it.get('rule_count', 0), 'updated_at': it.get('updated_at', 0),
+                    'userinfo': it.get('userinfo'),
+                    'active': it.get('id') == aid,
+                })
         return {'profiles': out}
 
     def import_profile_file(self):
@@ -1092,6 +1929,7 @@ class Backend:
     def win_close(self, force=False):
         try:
             if self._window is not None and not force and self.settings.get('close_to_tray', True):
+                self.set_ui_visible(False)
                 self._window.hide()
                 return {'ok': True, 'hidden': True}
             if self._force_close is not None:

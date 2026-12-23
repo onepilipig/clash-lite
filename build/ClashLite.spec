@@ -1,8 +1,14 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_all
 
-datas = [('../web/index.html', 'web'), ('../web/app.js', 'web'), ('../web/app.css', 'web'),
-         ('../core/win/mihomo.exe', 'core/win'), ('../assets/app.ico', 'assets')]
+datas = [
+    ('../web/index.html', 'web'),
+    ('../web/app.js', 'web'),
+    ('../web/app.css', 'web'),
+    ('../core/win/mihomo.exe', 'core/win'),
+    ('../assets/app.ico', 'assets'),
+    ('../android/app/src/main/assets/Country.mmdb', 'assets'),
+]
 binaries = []
 hiddenimports = ['webview.platforms.winforms', 'webview.platforms.edgechromium', 'pystray._win32', 'PIL._tkinter_finder']
 tmp_ret = collect_all('webview')
@@ -38,7 +44,7 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     upx_exclude=[],
     runtime_tmpdir=None,
     console=False,

@@ -1,22 +1,32 @@
 package com.clashlite.app
 
 import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.util.Base64
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
+import org.yaml.snakeyaml.DumperOptions
+import org.yaml.snakeyaml.LoaderOptions
+import org.yaml.snakeyaml.Yaml
+import org.yaml.snakeyaml.constructor.SafeConstructor
+import org.yaml.snakeyaml.representer.Representer
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URI
 import java.net.URL
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.SecureRandom
+import java.util.LinkedHashMap
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -25,19 +35,68 @@ object Core {
     private const val TAG = "ClashLite"
 
     private val MODES = setOf("rule", "global", "direct")
+    private val THEMES = setOf("light", "dark", "system")
+    private val APP_PROXY_MODES = setOf("all", "blacklist", "whitelist")
     private val GROUP_TYPES = setOf("Selector", "URLTest", "Fallback", "LoadBalance", "Relay", "Compatible", "Pass")
     private const val DELAY_URL = "http://www.gstatic.com/generate_204"
     private const val AUTO_UPDATE_INTERVAL = 24 * 3600L
 
-    private val MANAGED_KEYS = setOf(
+    private val GEODATA_SOURCES = listOf(
+        "geoip.metadb" to "https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geoip.metadb",
+        "geosite.dat" to "https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geosite.dat",
+        "Country.mmdb" to "https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/country.mmdb"
+    )
+    private val GEODATA_TRACKED = listOf("Country.mmdb", "geoip.metadb", "geosite.dat", "ASN.mmdb")
+
+    private val STRIP_KEYS = listOf(
         "port", "socks-port", "redir-port", "tproxy-port", "listener", "listeners",
-        "external-controller", "external-controller-tls", "external-ui", "external-ui-url", "external-ui-name",
-        "secret", "mixed-port", "allow-lan", "bind-address", "mode", "log-level", "tun", "profile",
-        "geodata-mode", "geo-auto-update", "find-process-mode", "dns",
-        "interface-name", "routing-mark", "ebpf", "tcp-concurrent", "unified-delay", "iptables", "ip6tables"
+        "external-controller-tls", "external-ui", "external-ui-url", "external-ui-name",
+        "tun", "mixed-port", "interface-name", "routing-mark", "ebpf", "iptables", "ip6tables"
+    )
+
+    private val SIMPLE_RULES_HEAD = listOf(
+        "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+        "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+        "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
+        "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+        "DOMAIN-SUFFIX,cn,DIRECT",
+        "GEOIP,CN,DIRECT"
+    )
+
+    private val FAKE_IP_FILTER = listOf(
+        "*.lan",
+        "*.local",
+        "*.localhost",
+        "localhost.ptlogin2.qq.com",
+        "localhost.sec.qq.com",
+        "*.msftconnecttest.com",
+        "*.msftncsi.com",
+        "captive.apple.com",
+        "connectivitycheck.gstatic.com",
+        "connectivitycheck.platform.hicloud.com",
+        "detectportal.firefox.com",
+        "time.*.com",
+        "time.*.gov",
+        "time.*.edu.cn",
+        "time.*.apple.com",
+        "time-ios.apple.com",
+        "ntp.*.com",
+        "*.ntp.org.cn",
+        "+.pool.ntp.org",
+        "stun.*.*",
+        "stun.*.*.*",
+        "+.stun.*.*",
+        "+.stun.*.*.*",
+        "*.mcdn.bilivideo.cn",
+        "lens.l.google.com",
+        "*.srv.nintendo.net",
+        "*.stun.playstation.net",
+        "xbox.*.microsoft.com",
+        "*.xboxlive.com"
     )
 
     private val lock = Any()
+    private val initialized = AtomicBoolean(false)
     private lateinit var appContext: Context
     lateinit var dataDir: File
         private set
@@ -67,24 +126,72 @@ object Core {
     private var coreHasTun = false
     @Volatile
     private var tunFd = -1
+    @Volatile
+    private var uiVisible = true
     private var proxiesRaw = JSONObject()
     @Volatile
     private var snapGroups = JSONArray()
     private val traffic = JSONObject().put("up", 0L).put("down", 0L).put("up_rate", 0.0).put("down_rate", 0.0)
     private val pts = ArrayDeque<List<Int>>()
+    private val activeConnsMap = LinkedHashMap<String, JSONObject>()
+    private val closedConns = ArrayDeque<JSONObject>()
     private var statConn = 0
     private var statTcp = 0
     private var statUdp = 0
     private var lastUp = -1L
     private var lastDown = -1L
     private var lastTick = 0L
-    private var lastRestartAt = 0L
+    private var lastProxiesRefresh = 0L
+    private var coreStartedAt = 0L
+    private var crashCount = 0
+    private var nextRestartAt = 0L
     private var lastAutoCheck = 0L
     private val samplerStarted = AtomicBoolean(false)
+
+    // ---------------- YAML helpers ----------------
+
+    private fun newYamlLoader(): Yaml {
+        val opts = LoaderOptions().apply {
+            codePointLimit = 10 * 1024 * 1024
+            maxAliasesForCollections = 200
+        }
+        return Yaml(SafeConstructor(opts))
+    }
+
+    private fun newYamlDumper(): Yaml {
+        val dumpOpts = DumperOptions().apply {
+            defaultFlowStyle = DumperOptions.FlowStyle.BLOCK
+            isAllowUnicode = true
+            indent = 2
+            width = 4096
+        }
+        val rep = Representer(dumpOpts)
+        return Yaml(rep, dumpOpts)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun loadYamlMap(text: String): MutableMap<String, Any?>? {
+        return try {
+            val cleaned = text.removePrefix("\uFEFF")
+            val obj = newYamlLoader().load<Any?>(cleaned)
+            if (obj is Map<*, *>) {
+                val out = LinkedHashMap<String, Any?>()
+                for ((k, v) in obj) {
+                    if (k != null) out[k.toString()] = v
+                }
+                out
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     // ---------------- init / persistence ----------------
 
     fun init(ctx: Context) {
+        if (!initialized.compareAndSet(false, true)) return
         appContext = ctx.applicationContext
         val base = File(appContext.filesDir, "data")
         dataDir = base
@@ -102,10 +209,21 @@ object Core {
 
     private fun loadSettings() {
         val defaults = JSONObject()
-            .put("mixed_port", 7897).put("controller_port", 9097).put("secret", "")
-            .put("mode", "rule").put("allow_lan", false).put("auto_start", false)
-            .put("close_to_tray", true).put("start_hidden", false).put("auto_update", true)
-            .put("simple_rules", false).put("system_proxy", false)
+            .put("mixed_port", 7897)
+            .put("controller_port", 9097)
+            .put("secret", "")
+            .put("mode", "rule")
+            .put("allow_lan", false)
+            .put("auto_start", false)
+            .put("close_to_tray", true)
+            .put("start_hidden", false)
+            .put("auto_update", true)
+            .put("simple_rules", false)
+            .put("system_proxy", false)
+            .put("theme", "light")
+            .put("custom_rules", JSONArray())
+            .put("app_proxy_mode", "all")
+            .put("app_proxy_list", JSONArray())
         val keys = defaults.keys()
         while (keys.hasNext()) {
             val k = keys.next()
@@ -123,9 +241,13 @@ object Core {
         } catch (e: Exception) {
             Log.w(TAG, "读取设置失败: ${e.message}")
         }
-        if (settings.optInt("mixed_port", 0) !in 1..65535) settings.put("mixed_port", 7897)
-        if (settings.optInt("controller_port", 0) !in 1..65535) settings.put("controller_port", 9097)
+        if (settings.optInt("mixed_port", 0) !in 1024..65535) settings.put("mixed_port", 7897)
+        if (settings.optInt("controller_port", 0) !in 1024..65535) settings.put("controller_port", 9097)
         if (!MODES.contains(settings.optString("mode"))) settings.put("mode", "rule")
+        if (!THEMES.contains(settings.optString("theme"))) settings.put("theme", "light")
+        if (!APP_PROXY_MODES.contains(settings.optString("app_proxy_mode"))) settings.put("app_proxy_mode", "all")
+        if (settings.optJSONArray("custom_rules") == null) settings.put("custom_rules", JSONArray())
+        if (settings.optJSONArray("app_proxy_list") == null) settings.put("app_proxy_list", JSONArray())
         if (settings.optString("secret").isEmpty()) {
             val bytes = ByteArray(16)
             SecureRandom().nextBytes(bytes)
@@ -139,7 +261,10 @@ object Core {
         try {
             val tmp = File(settingsFile.parentFile, "settings.tmp")
             tmp.writeText(settings.toString(2))
-            tmp.renameTo(settingsFile)
+            if (!tmp.renameTo(settingsFile)) {
+                settingsFile.writeText(settings.toString(2))
+                tmp.delete()
+            }
         } catch (e: Exception) {
             Log.w(TAG, "保存设置失败: ${e.message}")
         }
@@ -165,7 +290,10 @@ object Core {
         try {
             val tmp = File(indexFile.parentFile, "index.tmp")
             tmp.writeText(index.toString(2))
-            tmp.renameTo(indexFile)
+            if (!tmp.renameTo(indexFile)) {
+                indexFile.writeText(index.toString(2))
+                tmp.delete()
+            }
         } catch (e: Exception) {
             Log.w(TAG, "保存订阅索引失败: ${e.message}")
         }
@@ -191,17 +319,62 @@ object Core {
         return findItem(aid)
     }
 
+    fun hasActiveProfile(): Boolean = synchronized(lock) { activeItem() != null }
+
+    fun stopVpnDirect() {
+        if (!initialized.get()) return
+        try {
+            appContext.startService(Intent(appContext, ClashVpnService::class.java).setAction(ClashVpnService.ACTION_STOP))
+        } catch (e: Exception) {
+            Log.e(TAG, "停止 VPN 服务失败: ${e.message}")
+            try {
+                appContext.stopService(Intent(appContext, ClashVpnService::class.java))
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun notificationSummary(): String {
+        synchronized(lock) {
+            val modeLabel = when (settings.optString("mode", "rule")) {
+                "global" -> "全局模式"
+                "direct" -> "直连模式"
+                else -> "规则模式"
+            }
+            val cur = pickCurrentNodeLocked()?.optString("name", "") ?: ""
+            return if (cur.isNotEmpty()) "$modeLabel · $cur" else "$modeLabel · VPN 代理已开启"
+        }
+    }
+
+    fun getAppProxyConfig(): Pair<String, List<String>> {
+        synchronized(lock) {
+            val mode = settings.optString("app_proxy_mode", "all")
+            val arr = settings.optJSONArray("app_proxy_list") ?: JSONArray()
+            val list = ArrayList<String>(arr.length())
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i)
+                if (s.isNotBlank()) list.add(s)
+            }
+            return mode to list
+        }
+    }
+
     // ---------------- mihomo REST ----------------
 
     private fun api(method: String, path: String, body: JSONObject? = null, timeoutMs: Int = 3000): JSONObject {
-        val port = settings.optInt("controller_port", 9097)
-        val conn = URL("http://127.0.0.1:$port$path").openConnection() as HttpURLConnection
+        val port: Int
+        val secret: String
+        synchronized(lock) {
+            port = settings.optInt("controller_port", 9097)
+            secret = settings.optString("secret")
+        }
+        val conn = URL("http://127.0.0.1:$port$path").openConnection(Proxy.NO_PROXY) as HttpURLConnection
         try {
             conn.requestMethod = method
             conn.connectTimeout = timeoutMs
             conn.readTimeout = timeoutMs
             conn.useCaches = false
-            conn.setRequestProperty("Authorization", "Bearer " + settings.optString("secret"))
+            conn.setRequestProperty("Authorization", "Bearer $secret")
             if (body != null) {
                 conn.doOutput = true
                 conn.setRequestProperty("Content-Type", "application/json")
@@ -211,7 +384,7 @@ object Core {
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = try {
                 stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 ""
             }
             if (code !in 200..299) throw RuntimeException("HTTP $code $text")
@@ -223,14 +396,19 @@ object Core {
 
     /** HttpURLConnection 不支持 PATCH，用原始 Socket 发一条 HTTP/1.1 请求。 */
     private fun apiPatch(path: String, body: JSONObject, timeoutMs: Int = 3000): JSONObject {
-        val port = settings.optInt("controller_port", 9097)
+        val port: Int
+        val secret: String
+        synchronized(lock) {
+            port = settings.optInt("controller_port", 9097)
+            secret = settings.optString("secret")
+        }
         val payload = body.toString().toByteArray(Charsets.UTF_8)
         Socket().use { s ->
             s.connect(InetSocketAddress("127.0.0.1", port), timeoutMs)
             s.soTimeout = timeoutMs
             val head = "PATCH $path HTTP/1.1\r\n" +
                 "Host: 127.0.0.1:$port\r\n" +
-                "Authorization: Bearer ${settings.optString("secret")}\r\n" +
+                "Authorization: Bearer $secret\r\n" +
                 "Content-Type: application/json\r\n" +
                 "Content-Length: ${payload.size}\r\n" +
                 "Connection: close\r\n\r\n"
@@ -262,122 +440,407 @@ object Core {
     private fun nullIfMissing(o: JSONObject, key: String): Any {
         if (!o.has(key) || o.isNull(key)) return JSONObject.NULL
         val v = o.get(key)
-        return if (v == null) JSONObject.NULL else v
+        return v ?: JSONObject.NULL
+    }
+
+    private fun buildGroupObj(name: String, p: JSONObject, proxies: JSONObject): JSONObject {
+        val all = p.optJSONArray("all") ?: JSONArray()
+        val items = JSONArray()
+        for (i in 0 until all.length()) {
+            val n = all.optString(i)
+            val q = proxies.optJSONObject(n) ?: JSONObject()
+            val type = q.optString("type", "")
+            items.put(
+                JSONObject()
+                    .put("name", n)
+                    .put("type", type)
+                    .put("delay", lastDelay(q) ?: JSONObject.NULL)
+                    .put("selected", n == p.optString("now", ""))
+                    .put("leaf", !GROUP_TYPES.contains(type))
+            )
+        }
+        return JSONObject()
+            .put("name", name)
+            .put("type", p.optString("type", ""))
+            .put("selectable", p.optString("type", "") == "Selector")
+            .put("is_global", name == "GLOBAL")
+            .put("now", nullIfMissing(p, "now"))
+            .put("items", items)
     }
 
     private fun refreshProxies() {
         try {
             val raw = api("GET", "/proxies", null, 2000)
             val proxies = raw.optJSONObject("proxies") ?: return
-            proxiesRaw = proxies
-            val groups = JSONArray()
+            val globalObj = proxies.optJSONObject("GLOBAL")
+            val orderedNames = ArrayList<String>()
+            val seen = HashSet<String>()
+
+            // 依照 GLOBAL.all 还原 YAML 配置文件中的策略组原始顺序
+            val globalAll = globalObj?.optJSONArray("all")
+            if (globalAll != null) {
+                for (i in 0 until globalAll.length()) {
+                    val n = globalAll.optString(i)
+                    if (n == "GLOBAL" || seen.contains(n)) continue
+                    val p = proxies.optJSONObject(n) ?: continue
+                    if (p.optJSONArray("all") != null) {
+                        seen.add(n)
+                        orderedNames.add(n)
+                    }
+                }
+            }
             val it = proxies.keys()
             while (it.hasNext()) {
-                val name = it.next()
-                if (name == "GLOBAL") continue
-                val p = proxies.optJSONObject(name) ?: continue
-                val all = p.optJSONArray("all") ?: continue
-                val items = JSONArray()
-                for (i in 0 until all.length()) {
-                    val n = all.optString(i)
-                    val q = proxies.optJSONObject(n) ?: JSONObject()
-                    val type = q.optString("type", "")
-                    items.put(
-                        JSONObject()
-                            .put("name", n)
-                            .put("type", type)
-                            .put("delay", lastDelay(q) ?: JSONObject.NULL)
-                            .put("selected", n == p.optString("now", ""))
-                            .put("leaf", !GROUP_TYPES.contains(type))
-                    )
+                val n = it.next()
+                if (n == "GLOBAL" || seen.contains(n)) continue
+                val p = proxies.optJSONObject(n) ?: continue
+                if (p.optJSONArray("all") != null) {
+                    seen.add(n)
+                    orderedNames.add(n)
                 }
-                groups.put(
-                    JSONObject()
-                        .put("name", name)
-                        .put("type", p.optString("type", ""))
-                        .put("selectable", p.optString("type", "") == "Selector")
-                        .put("now", nullIfMissing(p, "now"))
-                        .put("items", items)
-                )
             }
-            snapGroups = groups
-        } catch (e: Exception) {
+
+            val groups = JSONArray()
+            for (n in orderedNames) {
+                val p = proxies.optJSONObject(n) ?: continue
+                groups.put(buildGroupObj(n, p, proxies))
+            }
+            if (globalObj != null && globalObj.optJSONArray("all") != null) {
+                groups.put(buildGroupObj("GLOBAL", globalObj, proxies))
+            }
+
+            // 统计实际节点数（兼容 proxy-providers）
+            var leafCount = 0
+            val it2 = proxies.keys()
+            while (it2.hasNext()) {
+                val n = it2.next()
+                val p = proxies.optJSONObject(n) ?: continue
+                if (p.optJSONArray("all") != null) continue
+                val tp = p.optString("type", "")
+                if (tp !in setOf("Direct", "Reject", "RejectDrop", "Compatible", "Pass")) leafCount++
+            }
+
+            synchronized(lock) {
+                proxiesRaw = proxies
+                snapGroups = groups
+                lastProxiesRefresh = System.currentTimeMillis()
+                val item = activeItem()
+                if (item != null && leafCount > 0 && item.optInt("provider_count", 0) > 0) {
+                    item.put("node_count", leafCount)
+                }
+            }
+        } catch (_: Exception) {
             // 内核暂不可达时保持旧快照
         }
     }
 
-    // ---------------- profile parsing ----------------
+    // ---------------- profile parsing (SnakeYAML + URI list) ----------------
 
-    private fun hasProxies(t: String): Boolean =
-        Regex("(?m)^(proxies|proxy-providers)\\s*:").containsMatchIn(t) || t.contains("\"proxies\"")
+    private fun decodeB64(raw: String): String {
+        val cleaned = raw.replace(Regex("\\s+"), "").replace('-', '+').replace('_', '/')
+        val pad = (4 - cleaned.length % 4) % 4
+        return String(Base64.decode(cleaned + "=".repeat(pad), Base64.DEFAULT), Charsets.UTF_8)
+    }
 
-    private fun analyze(text: String): JSONObject {
-        var block = ""
-        var proxies = 0
-        var rules = 0
-        val groups = ArrayList<String>()
-        val topRe = Regex("^([A-Za-z0-9_-]+):")
-        val dashRe = Regex("^\\s*-")
-        val nameRe = Regex("name:\\s*['\"]?([^'\"#,}\\s][^'\"#},]*)")
-        var blockIndent = -1
-        for (rawLine in text.lines()) {
-            val line = rawLine.trimEnd()
-            if (line.isEmpty()) continue
-            val top = topRe.find(line)
-            if (top != null) {
-                block = top.groupValues[1]
-                blockIndent = -1
-                continue
-            }
-            if (!dashRe.containsMatchIn(line)) continue
-            // 只统计该块第一层列表项，避免把节点内嵌套列表误计为节点/规则
-            val indent = line.length - line.trimStart().length
-            if (blockIndent < 0) blockIndent = indent
-            if (indent != blockIndent) continue
-            when (block) {
-                "proxies" -> proxies++
-                "rules" -> rules++
-                "proxy-groups" -> {
-                    val m = nameRe.find(line)
-                    if (m != null) groups.add(m.groupValues[1].trim())
-                }
+    private fun parseQuery(query: String?): Map<String, String> {
+        val out = HashMap<String, String>()
+        if (query.isNullOrBlank()) return out
+        for (pair in query.split('&')) {
+            val idx = pair.indexOf('=')
+            if (idx > 0) {
+                val k = URLDecoder.decode(pair.substring(0, idx), "UTF-8")
+                val v = URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
+                out[k] = v
             }
         }
-        val out = JSONObject()
-            .put("node_count", proxies)
-            .put("rule_count", rules)
-            .put("group_count", groups.size)
-        val ga = JSONArray()
-        for (g in groups.take(6)) ga.put(g)
-        out.put("groups", ga)
         return out
     }
 
-    private fun parseProfileText(rawIn: String): Pair<String, JSONObject> {
-        var raw = rawIn
-        if (!hasProxies(raw)) {
-            try {
-                val cleaned = raw.replace(Regex("\\s+"), "")
-                val decoded = String(Base64.decode(cleaned, Base64.DEFAULT), Charsets.UTF_8)
-                if (hasProxies(decoded)) raw = decoded
-            } catch (_: Exception) {
+    private fun parseUriNode(line: String, idx: Int): MutableMap<String, Any?>? {
+        val s = line.trim()
+        val sep = s.indexOf("://")
+        if (sep <= 0) return null
+        val scheme = s.substring(0, sep).lowercase()
+        return try {
+            when (scheme) {
+                "vmess" -> {
+                    val data = JSONObject(decodeB64(s.substring(8)))
+                    val node = LinkedHashMap<String, Any?>()
+                    node["name"] = data.optString("ps", "vmess-$idx").trim().ifEmpty { "vmess-$idx" }
+                    node["type"] = "vmess"
+                    node["server"] = data.getString("add")
+                    node["port"] = data.optInt("port", data.optString("port", "443").toInt())
+                    node["uuid"] = data.getString("id")
+                    node["alterId"] = data.optInt("aid", 0)
+                    node["cipher"] = data.optString("scy", "auto").ifEmpty { "auto" }
+                    node["udp"] = true
+                    val tls = data.optString("tls", "").lowercase()
+                    if (tls == "tls" || tls == "1" || tls == "true") {
+                        node["tls"] = true
+                        val sni = data.optString("sni", "")
+                        if (sni.isNotEmpty()) node["servername"] = sni
+                    }
+                    when (data.optString("net", "tcp").lowercase()) {
+                        "ws" -> {
+                            node["network"] = "ws"
+                            val ws = LinkedHashMap<String, Any?>()
+                            ws["path"] = data.optString("path", "/").ifEmpty { "/" }
+                            val host = data.optString("host", "")
+                            if (host.isNotEmpty()) ws["headers"] = mapOf("Host" to host)
+                            node["ws-opts"] = ws
+                        }
+                        "grpc" -> {
+                            node["network"] = "grpc"
+                            val p = data.optString("path", "")
+                            if (p.isNotEmpty()) node["grpc-opts"] = mapOf("grpc-service-name" to p)
+                        }
+                    }
+                    node
+                }
+                "ss" -> {
+                    val uri = URI(s)
+                    val name = (uri.fragment?.let { URLDecoder.decode(it, "UTF-8") } ?: "").trim().ifEmpty { "ss-$idx" }
+                    var host = uri.host
+                    var port = uri.port
+                    val cipher: String
+                    val password: String
+                    if (host.isNullOrEmpty() || port <= 0) {
+                        val body = s.substring(5).substringBefore('#').substringBefore('?')
+                        val dec = decodeB64(body)
+                        val m = Regex("^([^:]+):(.+)@([^:]+):(\\d+)$").find(dec) ?: return null
+                        cipher = m.groupValues[1]
+                        password = m.groupValues[2]
+                        host = m.groupValues[3]
+                        port = m.groupValues[4].toInt()
+                    } else {
+                        val ui = uri.rawUserInfo ?: return null
+                        if (ui.contains(':')) {
+                            cipher = URLDecoder.decode(ui.substringBefore(':'), "UTF-8")
+                            password = URLDecoder.decode(ui.substringAfter(':'), "UTF-8")
+                        } else {
+                            val dec = decodeB64(URLDecoder.decode(ui, "UTF-8"))
+                            if (!dec.contains(':')) return null
+                            cipher = dec.substringBefore(':')
+                            password = dec.substringAfter(':')
+                        }
+                    }
+                    LinkedHashMap<String, Any?>().apply {
+                        put("name", name)
+                        put("type", "ss")
+                        put("server", host)
+                        put("port", port)
+                        put("cipher", cipher)
+                        put("password", password)
+                        put("udp", true)
+                    }
+                }
+                "trojan" -> {
+                    val uri = URI(s)
+                    val host = uri.host ?: return null
+                    val port = if (uri.port > 0) uri.port else return null
+                    val pass = uri.userInfo ?: return null
+                    val qs = parseQuery(uri.rawQuery)
+                    val name = (uri.fragment?.let { URLDecoder.decode(it, "UTF-8") } ?: "").trim().ifEmpty { "trojan-$idx" }
+                    LinkedHashMap<String, Any?>().apply {
+                        put("name", name)
+                        put("type", "trojan")
+                        put("server", host)
+                        put("port", port)
+                        put("password", pass)
+                        put("udp", true)
+                        val sni = qs["sni"] ?: qs["peer"] ?: ""
+                        if (sni.isNotEmpty()) put("sni", sni)
+                        if (qs["allowInsecure"] in setOf("1", "true") || qs["insecure"] in setOf("1", "true")) {
+                            put("skip-cert-verify", true)
+                        }
+                        if (qs["type"] == "ws") {
+                            put("network", "ws")
+                            val ws = LinkedHashMap<String, Any?>()
+                            ws["path"] = qs["path"] ?: "/"
+                            val h = qs["host"] ?: ""
+                            if (h.isNotEmpty()) ws["headers"] = mapOf("Host" to h)
+                            put("ws-opts", ws)
+                        }
+                    }
+                }
+                "vless" -> {
+                    val uri = URI(s)
+                    val host = uri.host ?: return null
+                    val port = if (uri.port > 0) uri.port else return null
+                    val uuid = uri.userInfo ?: return null
+                    val qs = parseQuery(uri.rawQuery)
+                    val sec = (qs["security"] ?: "").lowercase()
+                    val name = (uri.fragment?.let { URLDecoder.decode(it, "UTF-8") } ?: "").trim().ifEmpty { "vless-$idx" }
+                    LinkedHashMap<String, Any?>().apply {
+                        put("name", name)
+                        put("type", "vless")
+                        put("server", host)
+                        put("port", port)
+                        put("uuid", uuid)
+                        put("udp", true)
+                        put("tls", sec == "tls" || sec == "reality")
+                        if (!qs["flow"].isNullOrEmpty()) put("flow", qs["flow"])
+                        if (!qs["sni"].isNullOrEmpty()) put("servername", qs["sni"])
+                        if (!qs["fp"].isNullOrEmpty()) put("client-fingerprint", qs["fp"])
+                        if (sec == "reality") {
+                            put("reality-opts", mapOf("public-key" to (qs["pbk"] ?: ""), "short-id" to (qs["sid"] ?: "")))
+                        }
+                        when ((qs["type"] ?: "tcp").lowercase()) {
+                            "ws" -> {
+                                put("network", "ws")
+                                val ws = LinkedHashMap<String, Any?>()
+                                ws["path"] = qs["path"] ?: "/"
+                                val h = qs["host"] ?: ""
+                                if (h.isNotEmpty()) ws["headers"] = mapOf("Host" to h)
+                                put("ws-opts", ws)
+                            }
+                            "grpc" -> {
+                                put("network", "grpc")
+                                val sn = qs["serviceName"] ?: ""
+                                if (sn.isNotEmpty()) put("grpc-opts", mapOf("grpc-service-name" to sn))
+                            }
+                        }
+                    }
+                }
+                "hysteria2", "hy2" -> {
+                    val uri = URI(s)
+                    val host = uri.host ?: return null
+                    val port = if (uri.port > 0) uri.port else return null
+                    val pass = uri.userInfo ?: return null
+                    val qs = parseQuery(uri.rawQuery)
+                    val name = (uri.fragment?.let { URLDecoder.decode(it, "UTF-8") } ?: "").trim().ifEmpty { "hy2-$idx" }
+                    LinkedHashMap<String, Any?>().apply {
+                        put("name", name)
+                        put("type", "hysteria2")
+                        put("server", host)
+                        put("port", port)
+                        put("password", pass)
+                        if (!qs["sni"].isNullOrEmpty()) put("sni", qs["sni"])
+                        if (qs["insecure"] in setOf("1", "true")) put("skip-cert-verify", true)
+                        if (!qs["obfs"].isNullOrEmpty()) {
+                            put("obfs", qs["obfs"])
+                            if (!qs["obfs-password"].isNullOrEmpty()) put("obfs-password", qs["obfs-password"])
+                        }
+                    }
+                }
+                else -> null
             }
+        } catch (_: Exception) {
+            null
         }
-        if (!hasProxies(raw)) throw IllegalArgumentException("不是有效的 Clash 订阅（未找到 proxies 配置）")
-        return raw to analyze(raw)
     }
 
-    private fun applyOverrides(text: String, extra: String, extraManaged: Set<String> = emptySet()): String {
-        val sb = StringBuilder()
-        var skipping = false
-        val topRe = Regex("^([A-Za-z0-9_-]+):")
-        for (line in text.lines()) {
-            val top = topRe.find(line)
-            if (top != null) skipping = MANAGED_KEYS.contains(top.groupValues[1]) || extraManaged.contains(top.groupValues[1])
-            if (!skipping) sb.append(line).append('\n')
+    private fun tryConvertUriList(text: String): Pair<MutableMap<String, Any?>, String>? {
+        val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (lines.isEmpty()) return null
+        val proxies = ArrayList<MutableMap<String, Any?>>()
+        val seen = HashSet<String>()
+        for ((i, ln) in lines.withIndex()) {
+            val nd = parseUriNode(ln, i + 1) ?: continue
+            val base = (nd["name"]?.toString() ?: "node-${i + 1}").ifEmpty { "node-${i + 1}" }
+            var nm = base
+            var k = 2
+            while (seen.contains(nm)) {
+                nm = "$base #$k"
+                k++
+            }
+            seen.add(nm)
+            nd["name"] = nm
+            proxies.add(nd)
         }
-        sb.append(extra)
-        return sb.toString()
+        if (proxies.isEmpty()) return null
+        val names = proxies.map { it["name"].toString() }
+        val cfg = LinkedHashMap<String, Any?>().apply {
+            put("proxies", proxies)
+            put(
+                "proxy-groups", listOf(
+                    linkedMapOf("name" to "Proxy", "type" to "select", "proxies" to (listOf("Auto") + names + listOf("DIRECT"))),
+                    linkedMapOf("name" to "Auto", "type" to "url-test", "proxies" to names, "url" to DELAY_URL, "interval" to 300)
+                )
+            )
+            put("rules", SIMPLE_RULES_HEAD + "MATCH,Proxy")
+        }
+        return cfg to newYamlDumper().dump(cfg)
+    }
+
+    private fun isValidClashConfig(cfg: Map<String, Any?>?): Boolean {
+        if (cfg == null) return false
+        val p = cfg["proxies"]
+        val pp = cfg["proxy-providers"]
+        return (p is List<*> && p.isNotEmpty()) || (pp is Map<*, *> && pp.isNotEmpty())
+    }
+
+    private fun extractStats(cfg: Map<String, Any?>): JSONObject {
+        val proxies = cfg["proxies"] as? List<*> ?: emptyList<Any>()
+        val providers = cfg["proxy-providers"] as? Map<*, *> ?: emptyMap<Any, Any>()
+        val rules = cfg["rules"] as? List<*> ?: emptyList<Any>()
+        val groupsRaw = cfg["proxy-groups"] as? List<*> ?: emptyList<Any>()
+        val groups = ArrayList<String>()
+        for (g in groupsRaw) {
+            if (g is Map<*, *>) {
+                val nm = g["name"]?.toString()
+                if (!nm.isNullOrBlank()) groups.add(nm)
+            }
+        }
+        val ga = JSONArray()
+        for (g in groups.take(6)) ga.put(g)
+        return JSONObject()
+            .put("node_count", proxies.size)
+            .put("provider_count", providers.size)
+            .put("rule_count", rules.size)
+            .put("group_count", groups.size)
+            .put("groups", ga)
+    }
+
+    private fun parseProfileText(rawIn: String): Pair<String, JSONObject> {
+        var raw = rawIn.removePrefix("\uFEFF")
+        var cfg = loadYamlMap(raw)
+        if (!isValidClashConfig(cfg)) {
+            val conv = tryConvertUriList(raw)
+            if (conv != null) {
+                cfg = conv.first
+                raw = conv.second
+            } else {
+                try {
+                    val decoded = decodeB64(raw).removePrefix("\uFEFF")
+                    val cfg2 = loadYamlMap(decoded)
+                    if (isValidClashConfig(cfg2)) {
+                        cfg = cfg2
+                        raw = decoded
+                    } else {
+                        val conv2 = tryConvertUriList(decoded)
+                        if (conv2 != null) {
+                            cfg = conv2.first
+                            raw = conv2.second
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+        if (!isValidClashConfig(cfg) || cfg == null) {
+            throw IllegalArgumentException("不是有效的 Clash 订阅（未找到 proxies 配置）")
+        }
+        return raw to extractStats(cfg)
+    }
+
+    private fun parseUserinfo(hdr: String?): JSONObject? {
+        if (hdr.isNullOrBlank()) return null
+        val out = JSONObject()
+        var any = false
+        for (part in hdr.split(';')) {
+            val idx = part.indexOf('=')
+            if (idx <= 0) continue
+            val k = part.substring(0, idx).trim().lowercase()
+            if (k in setOf("upload", "download", "total", "expire")) {
+                val v = part.substring(idx + 1).trim().toDoubleOrNull()?.toLong()
+                if (v != null) {
+                    out.put(k, v)
+                    any = true
+                }
+            }
+        }
+        return if (any) out else null
     }
 
     private fun nameFromCd(cd: String): String {
@@ -404,6 +867,27 @@ object Core {
         return ""
     }
 
+    private fun cleanCustomRules(raw: String): List<String> {
+        val out = ArrayList<String>()
+        for (ln in raw.lines()) {
+            var s = ln.trim()
+            if (s.isEmpty() || s.startsWith("#")) continue
+            if (s.startsWith("- ")) s = s.substring(2).trim().trim('\'', '"')
+            if (s.contains(',')) out.add(s)
+        }
+        return out
+    }
+
+    private fun currentCustomRulesLocked(): List<String> {
+        val arr = settings.optJSONArray("custom_rules") ?: return emptyList()
+        val out = ArrayList<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val s = arr.optString(i).trim()
+            if (s.isNotEmpty() && s.contains(',')) out.add(s)
+        }
+        return out
+    }
+
     // ---------------- core lifecycle ----------------
 
     private fun copyGeodata() {
@@ -420,97 +904,134 @@ object Core {
 
     private fun hasTunFd(): Boolean = vpnActive && tunFd >= 3
 
-    private val SIMPLE_RULES_HEAD = listOf(
-        "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
-        "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
-        "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
-        "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
-        "DOMAIN-SUFFIX,cn,DIRECT",
-        "GEOIP,CN,DIRECT"
-    )
-
-    /** 极简规则去向：沿用订阅原 MATCH 的目标，缺失时退回第一个策略组名，再退回 DIRECT。 */
-    private fun simpleRuleTarget(baseText: String): String {
-        val matchRe = Regex("^\\s*-\\s*['\"]?MATCH\\s*,\\s*([^,'\"#]+)", RegexOption.IGNORE_CASE)
+    private fun buildSimpleRules(base: Map<String, Any?>): List<String> {
         var target = ""
-        for (line in baseText.lines()) {
-            val m = matchRe.find(line)
-            if (m != null) target = m.groupValues[1].trim()
-        }
-        if (target.isNotEmpty()) return target
-        val topRe = Regex("^[A-Za-z0-9_-]+:")
-        val nameRe = Regex("^\\s*-\\s*name\\s*:\\s*(.+)$")
-        var inGroups = false
-        for (line in baseText.lines()) {
-            if (topRe.containsMatchIn(line)) {
-                inGroups = line.startsWith("proxy-groups:")
-            } else if (inGroups) {
-                val m = nameRe.find(line)
-                if (m != null) return m.groupValues[1].trim().trim('\'', '"')
+        val rules = base["rules"] as? List<*> ?: emptyList<Any>()
+        for (r in rules) {
+            val parts = r.toString().split(',').map { it.trim() }
+            if (parts.size >= 2 && parts[0].equals("MATCH", ignoreCase = true)) {
+                target = parts[1]
             }
         }
-        return "DIRECT"
+        if (target.isEmpty()) {
+            val groups = base["proxy-groups"] as? List<*> ?: emptyList<Any>()
+            for (g in groups) {
+                if (g is Map<*, *>) {
+                    val nm = g["name"]?.toString()
+                    if (!nm.isNullOrBlank()) {
+                        target = nm
+                        break
+                    }
+                }
+            }
+        }
+        if (target.isEmpty()) target = "DIRECT"
+        return SIMPLE_RULES_HEAD + "MATCH,$target"
     }
 
-    private fun simpleRulesYaml(baseText: String): String {
-        val rules = SIMPLE_RULES_HEAD + ("MATCH," + simpleRuleTarget(baseText))
-        return "rules:\n" + rules.joinToString("\n") { "  - " + JSONObject.quote(it) } + "\n"
+    private fun ensureControllerPortLocked(): Int {
+        val mixed = settings.optInt("mixed_port", 7897)
+        val cur = settings.optInt("controller_port", 9097)
+        if (cur != mixed && cur in 1024..65535 && portFree(cur, "127.0.0.1")) return cur
+        for (cand in 9097..9199) {
+            if (cand != mixed && portFree(cand, "127.0.0.1")) {
+                Log.i(TAG, "控制端口 $cur 不可用，自动切换至 $cand")
+                settings.put("controller_port", cand)
+                saveSettings()
+                return cand
+            }
+        }
+        val ephemeral = try {
+            ServerSocket().use { s ->
+                s.bind(InetSocketAddress("127.0.0.1", 0))
+                s.localPort
+            }
+        } catch (_: Exception) {
+            9097
+        }
+        settings.put("controller_port", ephemeral)
+        saveSettings()
+        return ephemeral
     }
 
+    @Suppress("UNCHECKED_CAST")
     private fun buildRuntimeConfig(): String? {
         val item = activeItem() ?: return "尚未导入订阅"
         val src = File(profilesDir, item.optString("file"))
         if (!src.exists()) return "订阅文件丢失，请重新导入"
         val baseText = try {
             src.readText()
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             return "订阅文件读取失败"
         }
-        if (!hasProxies(baseText)) return "订阅内容不是有效的 Clash 配置（缺少 proxies）"
+        val base = loadYamlMap(baseText) ?: return "订阅文件 YAML 解析失败"
+        if (!isValidClashConfig(base)) return "订阅内容不是有效的 Clash 配置（缺少 proxies）"
+
+        val cfg = LinkedHashMap<String, Any?>(base)
+        for (k in STRIP_KEYS) cfg.remove(k)
+
         val mixedPort = settings.optInt("mixed_port", 7897)
         val allowLan = settings.optBoolean("allow_lan", false)
         val mode = settings.optString("mode", "rule")
         val ctrlPort = settings.optInt("controller_port", 9097)
         val secret = settings.optString("secret")
-        val tunBlock = if (hasTunFd()) {
-            "tun:\n" +
-                "  enable: true\n" +
-                "  stack: gvisor\n" +
-                "  auto-route: false\n" +
-                "  auto-detect-interface: false\n" +
-                "  dns-hijack:\n" +
-                "    - any:53\n" +
-                "  file-descriptor: $tunFd\n"
+
+        cfg["mixed-port"] = mixedPort
+        cfg["allow-lan"] = allowLan
+        cfg["bind-address"] = if (allowLan) "*" else "127.0.0.1"
+        cfg["mode"] = mode
+        cfg["log-level"] = "info"
+        cfg["external-controller"] = "127.0.0.1:$ctrlPort"
+        cfg["secret"] = secret
+        cfg.putIfAbsent("unified-delay", true)
+        cfg.putIfAbsent("tcp-concurrent", true)
+        cfg.putIfAbsent("geo-auto-update", false)
+        cfg["find-process-mode"] = "off"
+
+        val prof = LinkedHashMap<String, Any?>()
+        (cfg["profile"] as? Map<*, *>)?.forEach { (k, v) -> if (k != null) prof[k.toString()] = v }
+        prof["store-selected"] = true
+        prof["store-fake-ip"] = true
+        cfg["profile"] = prof
+
+        // Android 端统一配置 fake-ip DNS 并补齐标准 fake-ip-filter 防止局域网/NTP/联网检测异常
+        val dns = LinkedHashMap<String, Any?>()
+        dns["enable"] = true
+        dns["listen"] = "${if (allowLan) "0.0.0.0" else "127.0.0.1"}:1053"
+        dns["ipv6"] = true
+        dns["enhanced-mode"] = "fake-ip"
+        dns["fake-ip-range"] = "198.18.0.1/16"
+        dns["fake-ip-filter"] = FAKE_IP_FILTER
+        dns["default-nameserver"] = listOf("223.5.5.5", "119.29.29.29")
+        dns["nameserver"] = listOf("https://dns.alidns.com/dns-query", "https://doh.pub/dns-query")
+        cfg["dns"] = dns
+
+        cfg["tun"] = if (hasTunFd()) {
+            linkedMapOf(
+                "enable" to true,
+                "stack" to "gvisor",
+                "auto-route" to false,
+                "auto-detect-interface" to false,
+                "dns-hijack" to listOf("any:53", "tcp://any:53"),
+                "file-descriptor" to tunFd
+            )
         } else {
-            "tun:\n  enable: false\n"
+            linkedMapOf("enable" to false)
         }
-        val overrides = buildString {
-            append("mixed-port: $mixedPort\n")
-            append("allow-lan: $allowLan\n")
-            append("bind-address: ${if (allowLan) "'*'" else "127.0.0.1"}\n")
-            append("mode: $mode\n")
-            append("log-level: info\n")
-            append("external-controller: 127.0.0.1:$ctrlPort\n")
-            append("secret: \"$secret\"\n")
-            append("profile:\n  store-selected: true\n  store-fake-ip: true\n")
-            append("geodata-mode: false\n")
-            append("geo-auto-update: false\n")
-            append("find-process-mode: off\n")
-            append("dns:\n")
-            append("  enable: true\n")
-            append("  listen: ${if (allowLan) "0.0.0.0" else "127.0.0.1"}:1053\n")
-            append("  ipv6: false\n")
-            append("  enhanced-mode: fake-ip\n")
-            append("  fake-ip-range: 198.18.0.1/16\n")
-            append("  default-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n")
-            append("  nameserver:\n    - https://dns.alidns.com/dns-query\n    - https://doh.pub/dns-query\n")
-            append(tunBlock)
-        }
+
         val simple = settings.optBoolean("simple_rules", false)
-        val extraManaged = if (simple) setOf("rules", "rule-providers", "sub-rules") else emptySet()
-        val fullOverrides = if (simple) overrides + simpleRulesYaml(baseText) else overrides
+        val baseRules: List<Any?> = if (simple) {
+            cfg.remove("rule-providers")
+            cfg.remove("sub-rules")
+            buildSimpleRules(base)
+        } else {
+            (cfg["rules"] as? List<*>)?.toList() ?: emptyList()
+        }
+        val custom = currentCustomRulesLocked()
+        cfg["rules"] = if (custom.isNotEmpty()) custom + baseRules else baseRules
+
         runtimeDir.mkdirs()
-        File(runtimeDir, "config.yaml").writeText(applyOverrides(baseText, fullOverrides, extraManaged))
+        File(runtimeDir, "config.yaml").writeText(newYamlDumper().dump(cfg))
         return null
     }
 
@@ -528,7 +1049,7 @@ object Core {
             val lines = String(bytes, Charsets.UTF_8)
                 .replace("\r", "").split('\n').filter { it.isNotBlank() }
             lines.lastOrNull()?.trim() ?: ""
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             ""
         }
     }
@@ -566,15 +1087,8 @@ object Core {
         while (keys.hasNext()) {
             val gname = keys.next()
             val nname = sel.optString(gname)
-            var grp: JSONObject? = null
-            for (i in 0 until snapGroups.length()) {
-                val g = snapGroups.optJSONObject(i) ?: continue
-                if (g.optString("name") == gname) {
-                    grp = g
-                    break
-                }
-            }
-            if (grp == null || !grp.optBoolean("selectable")) continue
+            val grp = findGroup(gname) ?: continue
+            if (!grp.optBoolean("selectable")) continue
             var exists = false
             val items = grp.optJSONArray("items") ?: continue
             for (i in 0 until items.length()) {
@@ -602,6 +1116,7 @@ object Core {
         wantCore = false
         val bin = File(appContext.applicationInfo.nativeLibraryDir, "libmihomo.so")
         if (!bin.exists()) return "缺少内核文件"
+        ensureControllerPortLocked()
         val err = buildRuntimeConfig()
         if (err != null) return err
         copyGeodata()
@@ -644,17 +1159,41 @@ object Core {
         coreAlive = true
         wantCore = true
         coreHasTun = hasTunFd()
+        coreStartedAt = System.currentTimeMillis()
         lastUp = -1
         lastDown = -1
         lastTick = 0
         refreshProxies()
         applySelected(activeItem())
-        Log.i(TAG, "内核已启动 version=$coreVersion mixed=${settings.optInt("mixed_port")} tun=$coreHasTun")
+        Log.i(TAG, "内核已启动 version=$coreVersion mixed=${settings.optInt("mixed_port")} ctrl=${settings.optInt("controller_port")} tun=$coreHasTun")
+        return null
+    }
+
+    /** 优先通过 mihomo PUT /configs?force=true 热重载配置，不可用时自动退回重启内核。 */
+    private fun reloadCoreLocked(): String? {
+        if (!coreAlive || corePid <= 0 || Native.isAlive(corePid) == 0) {
+            return startCoreLocked()
+        }
+        val err = buildRuntimeConfig()
+        if (err != null) return err
+        copyGeodata()
+        val cfgFile = File(runtimeDir, "config.yaml")
+        try {
+            api("PUT", "/configs?force=true", JSONObject().put("path", cfgFile.absolutePath), 6000)
+        } catch (e: Exception) {
+            Log.i(TAG, "热重载失败 (${e.message})，回退到重启内核")
+            return startCoreLocked()
+        }
+        refreshProxies()
+        applySelected(activeItem())
+        Log.i(TAG, "内核配置已热重载（无需重启进程）")
         return null
     }
 
     fun restartCore(): JSONObject {
         synchronized(lock) {
+            crashCount = 0
+            nextRestartAt = 0L
             val err = startCoreLocked()
             return if (err == null) JSONObject().put("ok", true)
             else JSONObject().put("ok", false).put("error", err)
@@ -673,15 +1212,29 @@ object Core {
         while (pts.isNotEmpty() && pts.size > 60) pts.removeFirst()
     }
 
+    fun setUiVisible(visible: Boolean): JSONObject {
+        uiVisible = visible
+        return JSONObject().put("ok", true)
+    }
+
     private fun tick() {
+        val now = System.currentTimeMillis()
+        val needProxies: Boolean
         synchronized(lock) {
             val pid = corePid
             if (wantCore && pid > 0 && Native.isAlive(pid) == 0) {
-                Log.w(TAG, "内核异常退出，自动重启")
                 coreAlive = false
-                val now = System.currentTimeMillis()
-                if (now - lastRestartAt < 1500) return
-                lastRestartAt = now
+                if (now - coreStartedAt > 60_000L) crashCount = 0
+                if (crashCount >= 5) {
+                    Log.e(TAG, "内核连续崩溃 $crashCount 次，已暂停自动重启")
+                    wantCore = false
+                    return
+                }
+                if (now < nextRestartAt) return
+                val delayMs = minOf(30_000L, 1500L shl crashCount)
+                crashCount++
+                nextRestartAt = now + delayMs
+                Log.w(TAG, "内核异常退出，第 $crashCount 次自动重启")
                 val err = startCoreLocked()
                 if (err != null) Log.e(TAG, "内核自动重启失败: $err")
                 return
@@ -692,23 +1245,52 @@ object Core {
                 resetRuntimeStats()
                 return
             }
-            val c = try {
-                api("GET", "/connections", null, 1200)
-            } catch (e: Exception) {
+            needProxies = (now - lastProxiesRefresh) >= 10_000L
+        }
+
+        // 网络请求在锁外执行，避免阻塞 getState() 与 UI 桥接调用
+        val c = try {
+            api("GET", "/connections", null, 1200)
+        } catch (_: Exception) {
+            synchronized(lock) {
                 pts.addLast(listOf(0, 0))
                 while (pts.size > 60) pts.removeFirst()
                 traffic.put("up_rate", 0.0).put("down_rate", 0.0)
-                return
             }
-            val nowT = System.currentTimeMillis()
-            val down = c.optLong("downloadTotal", 0)
-            val up = c.optLong("uploadTotal", 0)
-            val conns = c.optJSONArray("connections") ?: JSONArray()
-            var tcp = 0
+            return
+        }
+
+        val nowT = System.currentTimeMillis()
+        val down = c.optLong("downloadTotal", 0)
+        val up = c.optLong("uploadTotal", 0)
+        val conns = c.optJSONArray("connections") ?: JSONArray()
+        var tcp = 0
+        for (i in 0 until conns.length()) {
+            val m = conns.optJSONObject(i)?.optJSONObject("metadata")
+            if (m != null && m.optString("network") == "tcp") tcp++
+        }
+
+        synchronized(lock) {
+            if (!coreAlive) return
+            // 追踪已关闭的历史连接（最多保留 100 条）
+            val curMap = LinkedHashMap<String, JSONObject>()
             for (i in 0 until conns.length()) {
-                val m = conns.optJSONObject(i)?.optJSONObject("metadata")
-                if (m != null && m.optString("network") == "tcp") tcp++
+                val x = conns.optJSONObject(i) ?: continue
+                val cid = x.optString("id")
+                if (cid.isNotEmpty()) curMap[cid] = x
             }
+            if (activeConnsMap.isNotEmpty()) {
+                for ((cid, prev) in activeConnsMap) {
+                    if (!curMap.containsKey(cid)) {
+                        val snap = JSONObject(prev.toString()).put("closedAt", nowT)
+                        closedConns.addFirst(snap)
+                        while (closedConns.size > 100) closedConns.removeLast()
+                    }
+                }
+            }
+            activeConnsMap.clear()
+            activeConnsMap.putAll(curMap)
+
             statConn = conns.length()
             statTcp = tcp
             statUdp = statConn - tcp
@@ -727,9 +1309,10 @@ object Core {
             traffic.put("up", up).put("down", down).put("up_rate", ur).put("down_rate", dr)
             pts.addLast(listOf(Math.round(ur).toInt(), Math.round(dr).toInt()))
             while (pts.size > 60) pts.removeFirst()
-            refreshProxies()
+            if (nowT - coreStartedAt > 60_000L) crashCount = 0
         }
-        // 订阅下载可能耗时数十秒，必须在锁外执行，避免阻塞界面桥接调用
+
+        if (needProxies) refreshProxies()
         maybeAutoUpdate()
     }
 
@@ -737,10 +1320,17 @@ object Core {
         val now = System.currentTimeMillis()
         if (now - lastAutoCheck < 1800_000L) return
         lastAutoCheck = now
-        if (!settings.optBoolean("auto_update", true)) return
-        val item = activeItem() ?: return
+        val item: JSONObject?
+        val enabled: Boolean
+        synchronized(lock) {
+            enabled = settings.optBoolean("auto_update", true)
+            item = activeItem()?.let { JSONObject(it.toString()) }
+        }
+        if (!enabled || item == null) return
         if (item.optString("source") != "url" || item.optString("url").isEmpty()) return
-        if (now / 1000.0 - item.optDouble("updated_at", 0.0) < AUTO_UPDATE_INTERVAL) return
+        val ivHours = item.optInt("update_interval", 0)
+        val intervalSec = if (ivHours > 0) ivHours * 3600L else AUTO_UPDATE_INTERVAL
+        if (now / 1000.0 - item.optDouble("updated_at", 0.0) < intervalSec) return
         try {
             updateProfile(pid = item.optString("id"))
         } catch (e: Exception) {
@@ -759,8 +1349,9 @@ object Core {
                     Log.d(TAG, "sampler 异常: ${e.message}")
                 }
                 val spent = System.currentTimeMillis() - t0
+                val interval = if (uiVisible) 1000L else 3000L
                 try {
-                    Thread.sleep(maxOf(200L, 1000L - spent))
+                    Thread.sleep(maxOf(200L, interval - spent))
                 } catch (_: InterruptedException) {
                 }
             }
@@ -772,7 +1363,7 @@ object Core {
     fun startup() {
         copyGeodata()
         synchronized(lock) {
-            if (activeItem() != null) {
+            if (activeItem() != null && !coreAlive) {
                 val err = startCoreLocked()
                 if (err != null) Log.e(TAG, "启动时内核启动失败: $err")
             }
@@ -780,79 +1371,130 @@ object Core {
         startSampler()
     }
 
-    // ---------------- VPN hooks ----------------
+    // ---------------- VPN hooks (FD 生命周期全程受 lock 保护，消除快速开关竞态) ----------------
 
-    fun onVpnEstablished(fd: Int) {
-        vpnActive = true
-        tunFd = fd
+    fun releaseOldTunFd(fd: Int) {
+        if (fd < 3) return
         Thread({
             synchronized(lock) {
+                if (tunFd == fd) tunFd = -1
+            }
+            try {
+                Native.closeFd(fd)
+            } catch (_: Exception) {
+            }
+        }, "vpn-fd-close").start()
+    }
+
+    fun onVpnEstablished(fd: Int) {
+        Thread({
+            var oldToClose = -1
+            synchronized(lock) {
+                if (tunFd >= 3 && tunFd != fd) {
+                    oldToClose = tunFd
+                }
+                vpnActive = true
+                tunFd = fd
                 if (activeItem() != null) {
                     val err = startCoreLocked()
                     if (err != null) Log.e(TAG, "VPN 启动后内核切换 TUN 失败: $err")
                 }
             }
+            if (oldToClose >= 3) {
+                try {
+                    Native.closeFd(oldToClose)
+                } catch (_: Exception) {
+                }
+            }
         }, "vpn-core-up").start()
     }
 
-    fun onVpnStopped() {
-        vpnActive = false
+    fun onVpnStopped(fdToClose: Int = -1) {
         Thread({
+            var closeFd = -1
             synchronized(lock) {
-                if (activeItem() != null) {
-                    val err = startCoreLocked()
-                    if (err != null) Log.e(TAG, "VPN 关闭后内核恢复失败: $err")
-                }
-                val fd = tunFd
-                tunFd = -1
-                if (fd >= 3) {
-                    try {
-                        Native.closeFd(fd)
-                    } catch (_: Exception) {
+                // 仅当未建立更新的 VPN 会话时才切回无 TUN 模式并关闭对应 fd
+                if (fdToClose < 0 || tunFd == fdToClose) {
+                    vpnActive = false
+                    closeFd = if (fdToClose >= 3) fdToClose else tunFd
+                    tunFd = -1
+                    if (activeItem() != null) {
+                        val err = startCoreLocked()
+                        if (err != null) Log.e(TAG, "VPN 关闭后内核恢复失败: $err")
                     }
+                } else if (fdToClose >= 3) {
+                    closeFd = fdToClose
+                }
+            }
+            if (closeFd >= 3) {
+                try {
+                    Native.closeFd(closeFd)
+                } catch (_: Exception) {
                 }
             }
         }, "vpn-core-down").start()
     }
 
+    private fun refreshVpnNotification() {
+        if (!vpnActive || !initialized.get()) return
+        try {
+            appContext.startService(Intent(appContext, ClashVpnService::class.java).setAction(ClashVpnService.ACTION_REFRESH))
+        } catch (_: Exception) {
+        }
+    }
+
     // ---------------- state / proxies ----------------
 
-    fun getState(): JSONObject {
-        synchronized(lock) {
-            val st = settings
-            val groups = snapGroups
-            var cur: JSONObject? = null
-            var grp: JSONObject? = null
+    private fun pickCurrentNodeLocked(): JSONObject? {
+        val groups = snapGroups
+        val mode = settings.optString("mode", "rule")
+        var grp: JSONObject? = null
+        if (mode == "global") {
             for (i in 0 until groups.length()) {
                 val g = groups.optJSONObject(i) ?: continue
+                if (g.optBoolean("is_global")) {
+                    grp = g
+                    break
+                }
+            }
+        } else {
+            for (i in 0 until groups.length()) {
+                val g = groups.optJSONObject(i) ?: continue
+                if (g.optBoolean("is_global")) continue
                 if (g.optBoolean("selectable")) {
                     grp = g
                     break
                 }
                 if (grp == null) grp = g
             }
-            if (grp != null && !grp.isNull("now")) {
-                val now = grp.optString("now")
-                var it: JSONObject? = null
-                val items = grp.optJSONArray("items") ?: JSONArray()
-                for (i in 0 until items.length()) {
-                    val x = items.optJSONObject(i) ?: continue
-                    if (x.optString("name") == now) {
-                        it = x
-                        break
-                    }
-                }
-                var delay: Any = if (it != null && it.has("delay") && !it.isNull("delay")) it.get("delay") else JSONObject.NULL
-                if (delay == JSONObject.NULL) {
-                    val ld = lastDelay(proxiesRaw.optJSONObject(now))
-                    if (ld != null) delay = ld
-                }
-                cur = JSONObject()
-                    .put("group", grp.optString("name"))
-                    .put("name", now)
-                    .put("type", it?.optString("type", "") ?: "")
-                    .put("delay", delay)
+        }
+        if (grp == null || grp.isNull("now")) return null
+        val now = grp.optString("now")
+        var it: JSONObject? = null
+        val items = grp.optJSONArray("items") ?: JSONArray()
+        for (i in 0 until items.length()) {
+            val x = items.optJSONObject(i) ?: continue
+            if (x.optString("name") == now) {
+                it = x
+                break
             }
+        }
+        var delay: Any = if (it != null && it.has("delay") && !it.isNull("delay")) it.get("delay") else JSONObject.NULL
+        if (delay == JSONObject.NULL) {
+            val ld = lastDelay(proxiesRaw.optJSONObject(now))
+            if (ld != null) delay = ld
+        }
+        return JSONObject()
+            .put("group", grp.optString("name"))
+            .put("name", now)
+            .put("type", it?.optString("type", "") ?: "")
+            .put("delay", delay)
+    }
+
+    fun getState(): JSONObject {
+        synchronized(lock) {
+            val st = settings
+            val cur = pickCurrentNodeLocked()
             var profile: Any = JSONObject.NULL
             val item = activeItem()
             if (item != null) {
@@ -861,10 +1503,12 @@ object Core {
                 p.put("name", item.optString("name"))
                 p.put("source", item.optString("source", "file"))
                 p.put("node_count", item.optInt("node_count", 0))
+                p.put("provider_count", item.optInt("provider_count", 0))
                 p.put("rule_count", item.optInt("rule_count", 0))
                 p.put("group_count", item.optInt("group_count", 0))
                 p.put("groups", item.optJSONArray("groups") ?: JSONArray())
                 p.put("updated_at", item.optLong("updated_at", 0))
+                if (!item.isNull("userinfo")) p.put("userinfo", item.optJSONObject("userinfo") ?: JSONObject.NULL)
                 profile = p
             }
             val running = coreAlive && corePid > 0 && Native.isAlive(corePid) != 0
@@ -884,6 +1528,7 @@ object Core {
                 .put("mode", st.optString("mode", "rule"))
                 .put("system_proxy", vpnActive)
                 .put("mixed_port", st.optInt("mixed_port", 7897))
+                .put("controller_port", st.optInt("controller_port", 9097))
                 .put("profile", profile)
                 .put("current_node", cur ?: JSONObject.NULL)
                 .put("traffic", tr)
@@ -899,6 +1544,10 @@ object Core {
                         .put("start_hidden", false)
                         .put("auto_update", st.optBoolean("auto_update", true))
                         .put("simple_rules", st.optBoolean("simple_rules", false))
+                        .put("theme", st.optString("theme", "light"))
+                        .put("custom_rule_count", (st.optJSONArray("custom_rules")?.length() ?: 0))
+                        .put("app_proxy_mode", st.optString("app_proxy_mode", "all"))
+                        .put("app_proxy_list", st.optJSONArray("app_proxy_list") ?: JSONArray())
                         .put("data_dir", dataDir.absolutePath)
                 )
         }
@@ -906,9 +1555,10 @@ object Core {
 
     fun getProxies(): JSONObject {
         if (snapGroups.length() == 0 && coreAlive) refreshProxies()
+        val snap = snapGroups
         val groups = JSONArray()
-        for (i in 0 until snapGroups.length()) {
-            val g = snapGroups.optJSONObject(i) ?: continue
+        for (i in 0 until snap.length()) {
+            val g = snap.optJSONObject(i) ?: continue
             val items = JSONArray()
             val src = g.optJSONArray("items") ?: JSONArray()
             for (j in 0 until src.length()) {
@@ -919,6 +1569,7 @@ object Core {
                         .put("type", it.optString("type", ""))
                         .put("delay", nullIfMissing(it, "delay"))
                         .put("selected", it.optBoolean("selected", false))
+                        .put("leaf", it.optBoolean("leaf", false))
                 )
             }
             groups.put(
@@ -926,6 +1577,7 @@ object Core {
                     .put("name", g.optString("name"))
                     .put("type", g.optString("type", ""))
                     .put("selectable", g.optBoolean("selectable"))
+                    .put("is_global", g.optBoolean("is_global"))
                     .put("now", nullIfMissing(g, "now"))
                     .put("items", items)
             )
@@ -934,8 +1586,9 @@ object Core {
     }
 
     private fun findGroup(name: String): JSONObject? {
-        for (i in 0 until snapGroups.length()) {
-            val g = snapGroups.optJSONObject(i) ?: continue
+        val snap = snapGroups
+        for (i in 0 until snap.length()) {
+            val g = snap.optJSONObject(i) ?: continue
             if (g.optString("name") == name) return g
         }
         return null
@@ -957,6 +1610,7 @@ object Core {
             if (!exists) return err("节点不在该分组中")
             api("PUT", "/proxies/${enc(group)}", JSONObject().put("name", name))
             refreshProxies()
+            refreshVpnNotification()
             return JSONObject().put("ok", true)
         } catch (e: Exception) {
             return err("切换失败: ${e.message}")
@@ -973,6 +1627,17 @@ object Core {
         }
     }
 
+    fun testNodeDelay(name: String): JSONObject {
+        return try {
+            if (!coreAlive) return err("内核未运行")
+            val delay = testOne(name)
+            refreshProxies()
+            JSONObject().put("ok", true).put("delay", delay)
+        } catch (e: Exception) {
+            err("测速失败: ${e.message}")
+        }
+    }
+
     fun testDelay(groupName: String): JSONObject {
         try {
             if (!coreAlive) return err("内核未运行")
@@ -985,15 +1650,28 @@ object Core {
             }
             if (names.isEmpty()) return err("没有可测速的节点")
             val delays = JSONObject()
-            val pool = Executors.newFixedThreadPool(8)
+            // 优先使用 mihomo 原生分组并发测速接口
+            var usedNative = false
             try {
-                val futs = names.map { n -> pool.submit<Pair<String, Int>> { n to testOne(n) } }
-                for (f in futs) {
-                    val (n, d) = f.get()
-                    delays.put(n, d)
+                val q = "timeout=3000&url=${enc(DELAY_URL)}"
+                val res = api("GET", "/group/${enc(groupName)}/delay?$q", null, 8000)
+                if (res.length() > 0) {
+                    for (n in names) delays.put(n, res.optInt(n, 0))
+                    usedNative = true
                 }
-            } finally {
-                pool.shutdownNow()
+            } catch (_: Exception) {
+            }
+            if (!usedNative) {
+                val pool = Executors.newFixedThreadPool(8)
+                try {
+                    val futs = names.map { n -> pool.submit<Pair<String, Int>> { n to testOne(n) } }
+                    for (f in futs) {
+                        val (n, d) = f.get()
+                        delays.put(n, d)
+                    }
+                } finally {
+                    pool.shutdownNow()
+                }
             }
             refreshProxies()
             return JSONObject().put("ok", true).put("delays", delays)
@@ -1007,27 +1685,81 @@ object Core {
         try {
             if (!coreAlive) return err("内核未运行")
             apiPatch("/configs", JSONObject().put("mode", mode))
-            settings.put("mode", mode)
-            saveSettings()
+            synchronized(lock) {
+                settings.put("mode", mode)
+                saveSettings()
+            }
+            refreshVpnNotification()
             return JSONObject().put("ok", true)
         } catch (e: Exception) {
             return err("切换模式失败: ${e.message}")
         }
     }
 
+    // ---------------- providers / connections / rules / logs ----------------
+
+    fun getProviders(): JSONObject {
+        if (!coreAlive) return JSONObject().put("providers", JSONArray())
+        return try {
+            val r = api("GET", "/providers/proxies", null, 2500)
+            val raw = r.optJSONObject("providers") ?: JSONObject()
+            val out = JSONArray()
+            val it = raw.keys()
+            while (it.hasNext()) {
+                val name = it.next()
+                val p = raw.optJSONObject(name) ?: continue
+                if (p.optString("vehicleType") == "Compatible") continue
+                out.put(
+                    JSONObject()
+                        .put("name", name)
+                        .put("count", p.optJSONArray("proxies")?.length() ?: 0)
+                        .put("vehicle", p.optString("vehicleType", ""))
+                        .put("updated_at", p.optString("updatedAt", ""))
+                        .put("userinfo", p.optJSONObject("subscriptionInfo") ?: JSONObject.NULL)
+                )
+            }
+            JSONObject().put("providers", out)
+        } catch (_: Exception) {
+            JSONObject().put("providers", JSONArray())
+        }
+    }
+
+    fun updateProvider(name: String): JSONObject {
+        return try {
+            if (!coreAlive) return err("内核未运行")
+            api("PUT", "/providers/proxies/${enc(name)}", null, 20000)
+            refreshProxies()
+            JSONObject().put("ok", true)
+        } catch (e: Exception) {
+            err("更新节点集失败: ${e.message}")
+        }
+    }
+
     fun getConnections(): JSONObject {
+        val closedArr = JSONArray()
+        synchronized(lock) {
+            for (c in closedConns) closedArr.put(c)
+        }
         if (!coreAlive) {
-            return JSONObject().put("connections", JSONArray()).put("downloadTotal", 0).put("uploadTotal", 0)
+            return JSONObject().put("connections", JSONArray()).put("closed", closedArr).put("downloadTotal", 0).put("uploadTotal", 0)
         }
         return try {
             val r = api("GET", "/connections", null, 2000)
             JSONObject()
                 .put("connections", r.optJSONArray("connections") ?: JSONArray())
+                .put("closed", closedArr)
                 .put("downloadTotal", r.optLong("downloadTotal", 0))
                 .put("uploadTotal", r.optLong("uploadTotal", 0))
-        } catch (e: Exception) {
-            JSONObject().put("connections", JSONArray()).put("downloadTotal", 0).put("uploadTotal", 0)
+        } catch (_: Exception) {
+            JSONObject().put("connections", JSONArray()).put("closed", closedArr).put("downloadTotal", 0).put("uploadTotal", 0)
         }
+    }
+
+    fun clearClosedConnections(): JSONObject {
+        synchronized(lock) {
+            closedConns.clear()
+        }
+        return JSONObject().put("ok", true)
     }
 
     fun closeAllConnections(): JSONObject {
@@ -1055,16 +1787,236 @@ object Core {
         return try {
             val r = api("GET", "/rules", null, 3000)
             JSONObject().put("rules", r.optJSONArray("rules") ?: JSONArray())
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             JSONObject().put("rules", JSONArray())
         }
+    }
+
+    fun getCustomRules(): JSONObject {
+        synchronized(lock) {
+            return JSONObject().put("rules", settings.optJSONArray("custom_rules") ?: JSONArray())
+        }
+    }
+
+    fun setCustomRules(text: String): JSONObject {
+        val cleaned = cleanCustomRules(text)
+        val arr = JSONArray()
+        for (r in cleaned) arr.put(r)
+        synchronized(lock) {
+            val old = settings.optJSONArray("custom_rules") ?: JSONArray()
+            settings.put("custom_rules", arr)
+            saveSettings()
+            if (activeItem() != null) {
+                val e = reloadCoreLocked()
+                if (e != null) {
+                    settings.put("custom_rules", old)
+                    saveSettings()
+                    reloadCoreLocked()
+                    return err(e)
+                }
+            }
+            return JSONObject().put("ok", true).put("count", cleaned.size)
+        }
+    }
+
+    // ---------------- geodata management ----------------
+
+    fun getGeodataStatus(): JSONObject {
+        val arr = JSONArray()
+        for (name in GEODATA_TRACKED) {
+            val f = File(runtimeDir, name)
+            if (f.exists()) {
+                arr.put(
+                    JSONObject()
+                        .put("name", name)
+                        .put("exists", true)
+                        .put("size", f.length())
+                        .put("updated_at", f.lastModified() / 1000L)
+                )
+            } else {
+                arr.put(JSONObject().put("name", name).put("exists", false).put("size", 0).put("updated_at", 0))
+            }
+        }
+        return JSONObject().put("files", arr)
+    }
+
+    private fun downloadBinary(url: String, limit: Int = 40 * 1024 * 1024): ByteArray {
+        val canProxy: Boolean
+        val port: Int
+        synchronized(lock) {
+            canProxy = coreAlive
+            port = settings.optInt("mixed_port", 7897)
+        }
+        val proxies = if (canProxy) {
+            listOf(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port)), Proxy.NO_PROXY)
+        } else {
+            listOf(Proxy.NO_PROXY)
+        }
+        var lastErr: Exception? = null
+        for (proxy in proxies) {
+            try {
+                var cur = url
+                var hops = 0
+                while (true) {
+                    val conn = URL(cur).openConnection(proxy) as HttpURLConnection
+                    try {
+                        conn.requestMethod = "GET"
+                        conn.connectTimeout = 30000
+                        conn.readTimeout = 30000
+                        conn.instanceFollowRedirects = false
+                        conn.setRequestProperty("User-Agent", "clash.meta (clash-lite/0.1)")
+                        conn.setRequestProperty("Accept", "*/*")
+                        val code = conn.responseCode
+                        if (code in 300..399) {
+                            val loc = conn.getHeaderField("Location")
+                            conn.disconnect()
+                            if (loc != null && hops < 5) {
+                                cur = URL(URL(cur), loc).toString()
+                                hops++
+                                continue
+                            }
+                            throw RuntimeException("重定向过多")
+                        }
+                        if (code !in 200..299) throw RuntimeException("HTTP $code")
+                        val bytes = conn.inputStream.use { readLimited(it, limit) }
+                        if (bytes.size > limit) throw RuntimeException("文件超过上限")
+                        if (bytes.size < 1024) throw RuntimeException("下载文件异常过小")
+                        return bytes
+                    } finally {
+                        try {
+                            conn.disconnect()
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                lastErr = e
+            }
+        }
+        throw lastErr ?: RuntimeException("下载失败")
+    }
+
+    fun updateGeodata(): JSONObject {
+        runtimeDir.mkdirs()
+        val updated = JSONArray()
+        val errors = ArrayList<String>()
+        for ((fname, url) in GEODATA_SOURCES) {
+            try {
+                val raw = downloadBinary(url)
+                val tmp = File(runtimeDir, "$fname.tmp")
+                tmp.writeBytes(raw)
+                val dst = File(runtimeDir, fname)
+                if (!tmp.renameTo(dst)) {
+                    dst.writeBytes(raw)
+                    tmp.delete()
+                }
+                updated.put(fname)
+            } catch (e: Exception) {
+                errors.add("$fname: ${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+        if (updated.length() == 0) {
+            return err("Geo 数据库更新失败: " + errors.joinToString("; "))
+        }
+        if (coreAlive) {
+            try {
+                api("POST", "/configs/geo", JSONObject(), 8000)
+            } catch (_: Exception) {
+                synchronized(lock) { reloadCoreLocked() }
+            }
+        }
+        val errArr = JSONArray()
+        for (e in errors) errArr.put(e)
+        return JSONObject().put("ok", true).put("updated", updated).put("errors", errArr)
+    }
+
+    fun getLogs(limitIn: Int = 300): JSONObject {
+        val limit = limitIn.coerceIn(20, 1000)
+        val f = File(logsDir, "core.log")
+        if (!f.exists()) return JSONObject().put("lines", JSONArray())
+        return try {
+            val len = f.length()
+            val n = minOf(len, 256L * 1024L).toInt()
+            val bytes = ByteArray(n)
+            RandomAccessFile(f, "r").use { raf ->
+                raf.seek(len - n)
+                raf.readFully(bytes)
+            }
+            val lines = String(bytes, Charsets.UTF_8)
+                .replace("\r", "").split('\n').filter { it.isNotBlank() }
+            val out = JSONArray()
+            for (ln in lines.takeLast(limit)) out.put(ln)
+            JSONObject().put("lines", out)
+        } catch (e: Exception) {
+            JSONObject().put("lines", JSONArray()).put("error", e.message ?: "读取失败")
+        }
+    }
+
+    fun clearLogs(): JSONObject {
+        return try {
+            val f = File(logsDir, "core.log")
+            RandomAccessFile(f, "rw").use { it.setLength(0) }
+            JSONObject().put("ok", true)
+        } catch (e: Exception) {
+            err("清空日志失败: ${e.message}")
+        }
+    }
+
+    // ---------------- per-app proxy ----------------
+
+    fun getInstalledApps(): JSONObject {
+        return try {
+            val pm = appContext.packageManager
+            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val resolved = pm.queryIntentActivities(intent, 0)
+            val seen = HashSet<String>()
+            val list = ArrayList<Triple<String, String, Boolean>>()
+            for (ri in resolved) {
+                val pkg = ri.activityInfo?.packageName ?: continue
+                if (pkg == appContext.packageName || !seen.add(pkg)) continue
+                val label = ri.loadLabel(pm)?.toString()?.trim().takeUnless { it.isNullOrEmpty() } ?: pkg
+                val isSys = ((ri.activityInfo?.applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM) != 0
+                list.add(Triple(pkg, label, isSys))
+            }
+            list.sortWith(compareBy<Triple<String, String, Boolean>> { it.third }.thenBy { it.second.lowercase() })
+            val arr = JSONArray()
+            for ((pkg, label, isSys) in list) {
+                arr.put(JSONObject().put("pkg", pkg).put("name", label).put("system", isSys))
+            }
+            JSONObject().put("apps", arr)
+        } catch (e: Exception) {
+            JSONObject().put("apps", JSONArray()).put("error", e.message ?: "读取应用列表失败")
+        }
+    }
+
+    fun setAppProxy(mode: String, pkgs: JSONArray): JSONObject {
+        if (!APP_PROXY_MODES.contains(mode)) return err("无效的分应用模式")
+        val clean = JSONArray()
+        val seen = HashSet<String>()
+        for (i in 0 until pkgs.length()) {
+            val p = pkgs.optString(i).trim()
+            if (p.isNotEmpty() && p != appContext.packageName && seen.add(p)) clean.put(p)
+        }
+        synchronized(lock) {
+            settings.put("app_proxy_mode", mode)
+            settings.put("app_proxy_list", clean)
+            saveSettings()
+        }
+        if (vpnActive) {
+            try {
+                appContext.startService(Intent(appContext, ClashVpnService::class.java).setAction(ClashVpnService.ACTION_REBUILD))
+            } catch (e: Exception) {
+                Log.w(TAG, "重建 VPN 接口失败: ${e.message}")
+            }
+        }
+        return JSONObject().put("ok", true)
     }
 
     // ---------------- vpn on/off ----------------
 
     fun setSystemProxy(on: Boolean): JSONObject {
-        val act = MainActivity.current ?: return err("界面不可用")
         if (on) {
+            val act = MainActivity.current ?: return err("界面不可用")
             if (vpnActive && coreAlive && coreHasTun) {
                 return JSONObject().put("ok", true).put("system_proxy", true)
             }
@@ -1082,7 +2034,7 @@ object Core {
             return err(if (!vpnActive) "VPN 启动失败" else "内核切换至 TUN 失败")
         } else {
             if (!vpnActive) return JSONObject().put("ok", true).put("system_proxy", false)
-            act.stopVpn()
+            stopVpnDirect()
             val deadline = System.currentTimeMillis() + 8000
             while (System.currentTimeMillis() < deadline) {
                 if (!vpnActive && !coreHasTun && (activeItem() == null || coreAlive)) {
@@ -1099,13 +2051,13 @@ object Core {
 
     // ---------------- settings / port ----------------
 
-    private fun portFree(port: Int): Boolean {
+    private fun portFree(port: Int, host: String = "127.0.0.1"): Boolean {
         return try {
             ServerSocket().use { s ->
-                s.bind(InetSocketAddress("127.0.0.1", port))
+                s.bind(InetSocketAddress(host, port))
                 true
             }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             false
         }
     }
@@ -1114,7 +2066,12 @@ object Core {
         if (port !in 1024..65535) return err("端口需在 1024 ~ 65535 之间")
         synchronized(lock) {
             val old = settings.optInt("mixed_port", 7897)
-            if (port != old && !portFree(port)) return err("端口 $port 已被占用")
+            val ctrl = settings.optInt("controller_port", 9097)
+            if (port == ctrl) return err("端口 $port 与控制端口冲突")
+            val bindHost = if (settings.optBoolean("allow_lan", false)) "0.0.0.0" else "127.0.0.1"
+            if (port != old && (!portFree(port, "127.0.0.1") || !portFree(port, bindHost))) {
+                return err("端口 $port 已被占用")
+            }
             settings.put("mixed_port", port)
             saveSettings()
             if (activeItem() != null) {
@@ -1130,16 +2087,40 @@ object Core {
         }
     }
 
+    fun setTheme(theme: String): JSONObject {
+        val t = theme.trim().lowercase()
+        if (!THEMES.contains(t)) return err("无效的主题")
+        synchronized(lock) {
+            settings.put("theme", t)
+            saveSettings()
+        }
+        return JSONObject().put("ok", true).put("theme", t)
+    }
+
     fun setSetting(key: String, value: Boolean): JSONObject {
         if (key !in setOf("allow_lan", "auto_start", "auto_update", "close_to_tray", "start_hidden", "simple_rules")) {
             return err("未知设置项")
         }
         synchronized(lock) {
+            val old = settings.optBoolean(key, false)
             settings.put(key, value)
             saveSettings()
-            if ((key == "allow_lan" || key == "simple_rules") && activeItem() != null) {
+            if (key == "simple_rules" && activeItem() != null) {
+                val e = reloadCoreLocked()
+                if (e != null) {
+                    settings.put(key, old)
+                    saveSettings()
+                    reloadCoreLocked()
+                    return err(e)
+                }
+            } else if (key == "allow_lan" && activeItem() != null) {
                 val e = startCoreLocked()
-                if (e != null) return err(e)
+                if (e != null) {
+                    settings.put(key, old)
+                    saveSettings()
+                    startCoreLocked()
+                    return err(e)
+                }
             }
             return JSONObject().put("ok", true)
         }
@@ -1163,11 +2144,13 @@ object Core {
         return out.toByteArray()
     }
 
-    private fun download(url: String): Pair<String, String> {
+    private data class DownloadResult(val text: String, val cd: String, val userinfo: JSONObject?, val updateInterval: Int)
+
+    private fun downloadOnce(url: String, proxy: Proxy): DownloadResult {
         var cur = url
         var hops = 0
         while (true) {
-            val conn = URL(cur).openConnection() as HttpURLConnection
+            val conn = URL(cur).openConnection(proxy) as HttpURLConnection
             try {
                 conn.requestMethod = "GET"
                 conn.connectTimeout = 20000
@@ -1188,10 +2171,11 @@ object Core {
                 }
                 if (code !in 200..299) throw RuntimeException("HTTP $code")
                 val cd = conn.getHeaderField("Content-Disposition") ?: ""
-                val input = conn.inputStream
-                val bytes = input.use { readLimited(it, 8 * 1024 * 1024) }
+                val ui = parseUserinfo(conn.getHeaderField("Subscription-Userinfo"))
+                val iv = conn.getHeaderField("profile-update-interval")?.trim()?.toIntOrNull() ?: 0
+                val bytes = conn.inputStream.use { readLimited(it, 8 * 1024 * 1024) }
                 if (bytes.size > 8 * 1024 * 1024) throw RuntimeException("订阅内容超过 8MB 上限")
-                return String(bytes, Charsets.UTF_8) to cd
+                return DownloadResult(String(bytes, Charsets.UTF_8), cd, ui, iv)
             } finally {
                 try {
                     conn.disconnect()
@@ -1201,13 +2185,43 @@ object Core {
         }
     }
 
+    /** 下载订阅；默认先直连，失败且内核运行时自动通过本地混合代理重试。 */
+    private fun download(url: String, useProxy: Boolean? = null): DownloadResult {
+        val canProxy: Boolean
+        val port: Int
+        synchronized(lock) {
+            canProxy = coreAlive
+            port = settings.optInt("mixed_port", 7897)
+        }
+        val localProxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port))
+        if (useProxy == true && canProxy) {
+            return downloadOnce(url, localProxy)
+        }
+        return try {
+            downloadOnce(url, Proxy.NO_PROXY)
+        } catch (e: Exception) {
+            if (useProxy == false || !canProxy) throw e
+            Log.i(TAG, "直连下载订阅失败 (${e.message})，自动通过本地代理 127.0.0.1:$port 重试")
+            downloadOnce(url, localProxy)
+        }
+    }
+
     private fun addProfile(
-        name: String, source: String, url: String, text: String, stats: JSONObject, selected: JSONObject? = null
+        name: String,
+        source: String,
+        url: String,
+        text: String,
+        stats: JSONObject,
+        selected: JSONObject? = null,
+        userinfo: JSONObject? = null,
+        updateInterval: Int = 0
     ): JSONObject {
         synchronized(lock) {
             val pid = UUID.randomUUID().toString().replace("-", "").substring(0, 8)
             val fname = "$pid.yaml"
-            File(profilesDir, fname).writeText(text)
+            val dst = File(profilesDir, fname)
+            dst.writeText(text)
+            val oldActive = if (index.isNull("active")) JSONObject.NULL else index.get("active")
             val item = JSONObject()
                 .put("id", pid).put("name", name).put("source", source).put("url", url)
                 .put("file", fname).put("updated_at", nowSec())
@@ -1217,41 +2231,60 @@ object Core {
                 item.put(k, stats.get(k))
             }
             if (selected != null) item.put("selected", selected)
+            if (userinfo != null) item.put("userinfo", userinfo)
+            if (updateInterval > 0) item.put("update_interval", updateInterval)
             index.getJSONArray("items").put(item)
             index.put("active", pid)
             saveIndex()
-            val err = startCoreLocked()
-            if (err != null) return err(err)
+            val err = reloadCoreLocked()
+            if (err != null) {
+                // 完整回滚：删除失败项并恢复原可用订阅
+                val items = index.getJSONArray("items")
+                val kept = JSONArray()
+                for (i in 0 until items.length()) {
+                    val x = items.optJSONObject(i) ?: continue
+                    if (x.optString("id") != pid) kept.put(x)
+                }
+                index.put("items", kept)
+                index.put("active", oldActive)
+                saveIndex()
+                try {
+                    dst.delete()
+                } catch (_: Exception) {
+                }
+                if (oldActive != JSONObject.NULL) reloadCoreLocked()
+                return err(err)
+            }
             return JSONObject().put("ok", true).put("id", pid)
         }
     }
 
-    fun importProfileUrl(urlIn: String, nameIn: String): JSONObject {
+    fun importProfileUrl(urlIn: String, nameIn: String, useProxy: Boolean? = null): JSONObject {
         val url = urlIn.trim()
         if (!Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(url)) {
             return err("订阅链接需以 http:// 或 https:// 开头")
         }
-        val (raw, cd) = try {
-            download(url)
+        val dl = try {
+            download(url, useProxy)
         } catch (e: Exception) {
             return err("下载订阅失败: ${e.message ?: e.javaClass.simpleName}")
         }
         val (text, stats) = try {
-            parseProfileText(raw)
+            parseProfileText(dl.text)
         } catch (e: Exception) {
             return err(e.message ?: "不是有效的 Clash 订阅")
         }
         var name = nameIn.trim()
-        if (name.isEmpty()) name = nameFromCd(cd)
+        if (name.isEmpty()) name = nameFromCd(dl.cd)
         if (name.isEmpty()) {
             name = try {
                 URL(url).host ?: "订阅"
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 "订阅"
             }
         }
         if (name.isEmpty()) name = "订阅"
-        return addProfile(name.take(64), "url", url, text, stats)
+        return addProfile(name.take(64), "url", url, text, stats, userinfo = dl.userinfo, updateInterval = dl.updateInterval)
     }
 
     fun importProfileText(suggestedName: String, raw: String): JSONObject {
@@ -1268,37 +2301,79 @@ object Core {
         }
     }
 
-    fun updateProfile(pid: String): JSONObject {
-        val item = findItem(pid) ?: return err("订阅不存在")
-        if (item.optString("source") != "url" || item.optString("url").isEmpty()) {
-            return err("本地文件订阅无法在线更新，请重新导入")
+    fun updateProfile(pid: String, useProxy: Boolean? = null): JSONObject {
+        val url: String
+        synchronized(lock) {
+            val item = findItem(pid) ?: return err("订阅不存在")
+            if (item.optString("source") != "url" || item.optString("url").isEmpty()) {
+                return err("本地文件订阅无法在线更新，请重新导入")
+            }
+            url = item.optString("url")
         }
-        val (raw, _) = try {
-            download(item.optString("url"))
+        val dl = try {
+            download(url, useProxy)
         } catch (e: Exception) {
             return err("下载订阅失败: ${e.message ?: e.javaClass.simpleName}")
         }
         val (text, stats) = try {
-            parseProfileText(raw)
+            parseProfileText(dl.text)
         } catch (e: Exception) {
             return err(e.message ?: "不是有效的 Clash 订阅")
         }
         synchronized(lock) {
             val cur = findItem(pid) ?: return err("订阅不存在")
-            File(profilesDir, cur.optString("file")).writeText(text)
+            val target = File(profilesDir, cur.optString("file"))
+            val oldText = if (target.exists()) target.readText() else ""
+            val oldSnapshot = JSONObject(cur.toString())
+            target.writeText(text)
             val keys = stats.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
                 cur.put(k, stats.get(k))
             }
             cur.put("updated_at", nowSec())
+            if (dl.userinfo != null) cur.put("userinfo", dl.userinfo)
+            if (dl.updateInterval > 0) cur.put("update_interval", dl.updateInterval)
             saveIndex()
             if (activeId() == pid) {
-                val e = startCoreLocked()
-                if (e != null) return err(e)
+                val e = reloadCoreLocked()
+                if (e != null) {
+                    target.writeText(oldText)
+                    val curKeys = ArrayList<String>()
+                    val itk = cur.keys()
+                    while (itk.hasNext()) curKeys.add(itk.next())
+                    for (k in curKeys) cur.remove(k)
+                    val itOld = oldSnapshot.keys()
+                    while (itOld.hasNext()) {
+                        val k = itOld.next()
+                        cur.put(k, oldSnapshot.get(k))
+                    }
+                    saveIndex()
+                    reloadCoreLocked()
+                    return err(e)
+                }
             }
             return JSONObject().put("ok", true)
         }
+    }
+
+    fun editProfile(pid: String, nameIn: String, urlIn: String = ""): JSONObject {
+        val name = nameIn.trim().take(64)
+        val url = urlIn.trim()
+        if (name.isEmpty()) return err("名称不能为空")
+        synchronized(lock) {
+            val item = findItem(pid) ?: return err("订阅不存在")
+            item.put("name", name)
+            if (url.isNotEmpty()) {
+                if (!Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(url)) {
+                    return err("订阅链接需以 http:// 或 https:// 开头")
+                }
+                item.put("url", url)
+                item.put("source", "url")
+            }
+            saveIndex()
+        }
+        return JSONObject().put("ok", true)
     }
 
     fun selectProfile(pid: String): JSONObject {
@@ -1307,12 +2382,14 @@ object Core {
             val old = if (index.isNull("active")) JSONObject.NULL else index.get("active")
             index.put("active", pid)
             saveIndex()
-            val e = startCoreLocked()
+            val e = reloadCoreLocked()
             if (e != null) {
                 index.put("active", old)
                 saveIndex()
+                if (old != JSONObject.NULL) reloadCoreLocked()
                 return err(e)
             }
+            refreshVpnNotification()
             return JSONObject().put("ok", true)
         }
     }
@@ -1346,8 +2423,8 @@ object Core {
                     snapGroups = JSONArray()
                     proxiesRaw = JSONObject()
                     resetRuntimeStats()
-                    // 没有内核接收时不能让 TUN 继续接管流量，否则整机断网
-                    if (vpnActive) MainActivity.current?.stopVpn()
+                    // 没有内核接收时不能让 TUN 继续接管流量，否则整机断网（不依赖 Activity 是否存活）
+                    if (vpnActive) stopVpnDirect()
                 }
             }
             return JSONObject().put("ok", true)
@@ -1355,24 +2432,27 @@ object Core {
     }
 
     fun getProfiles(): JSONObject {
-        val aid = activeId()
-        val out = JSONArray()
-        val items = index.optJSONArray("items") ?: JSONArray()
-        for (i in 0 until items.length()) {
-            val it = items.optJSONObject(i) ?: continue
-            out.put(
-                JSONObject()
+        synchronized(lock) {
+            val aid = activeId()
+            val out = JSONArray()
+            val items = index.optJSONArray("items") ?: JSONArray()
+            for (i in 0 until items.length()) {
+                val it = items.optJSONObject(i) ?: continue
+                val obj = JSONObject()
                     .put("id", it.optString("id"))
                     .put("name", it.optString("name"))
                     .put("source", it.optString("source", "file"))
                     .put("url", it.optString("url", ""))
                     .put("node_count", it.optInt("node_count", 0))
+                    .put("provider_count", it.optInt("provider_count", 0))
                     .put("rule_count", it.optInt("rule_count", 0))
                     .put("updated_at", it.optLong("updated_at", 0))
                     .put("active", it.optString("id") == aid)
-            )
+                if (!it.isNull("userinfo")) obj.put("userinfo", it.optJSONObject("userinfo") ?: JSONObject.NULL)
+                out.put(obj)
+            }
+            return JSONObject().put("profiles", out)
         }
-        return JSONObject().put("profiles", out)
     }
 
     private fun err(msg: String): JSONObject = JSONObject().put("ok", false).put("error", msg)

@@ -26,6 +26,8 @@ RES = res_root()
 WEB_DIR = RES / 'web'
 CORE_EXE = RES / 'core' / 'win' / 'mihomo.exe'
 ICON_FILE = RES / 'assets' / 'app.ico'
+BUNDLED_MMDB = RES / 'assets' / 'Country.mmdb'
+DEV_MMDB = RES / 'android' / 'app' / 'src' / 'main' / 'assets' / 'Country.mmdb'
 
 APP_ROOT = app_root()
 DATA_DIR = APP_ROOT / 'data'
@@ -36,6 +38,7 @@ SETTINGS_FILE = DATA_DIR / 'settings.json'
 INDEX_FILE = PROFILES_DIR / 'index.json'
 RUNTIME_CONFIG = RUNTIME_DIR / 'config.yaml'
 SYSPROXY_BACKUP = DATA_DIR / 'sysproxy_backup.json'
+IPC_FILE = DATA_DIR / 'ipc.json'
 
 
 def ensure_dirs() -> None:

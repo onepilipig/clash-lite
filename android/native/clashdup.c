@@ -12,9 +12,12 @@ JNIEXPORT jint JNICALL
 Java_com_clashlite_app_Native_dupToFreeFd(JNIEnv *env, jclass cls, jint fd, jint minFd) {
     (void) env; (void) cls;
     if (fd < 0) return -1;
+    /* 保持 FD_CLOEXEC，防止被无关子进程意外继承；仅在 launchCore 子进程 execv 前清除 */
     int n = fcntl(fd, F_DUPFD_CLOEXEC, minFd > 0 ? minFd : 0);
-    if (n < 0) return -1;
-    fcntl(n, F_SETFD, 0);
+    if (n < 0) {
+        /* 若进程打开句柄限制较低，退回从 3 开始分配 */
+        n = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+    }
     return n;
 }
 
@@ -67,6 +70,13 @@ Java_com_clashlite_app_Native_launchCore(JNIEnv *env, jclass cls, jint tunFd,
     }
     args[argc] = NULL;
 
+    /* 在 fork 前读取最大 fd 上限，避免在子进程中调用非 async-signal-safe 函数 */
+    long openMax = sysconf(_SC_OPEN_MAX);
+    int closeLimit = 4096;
+    if (openMax > 4096) {
+        closeLimit = openMax > 65536 ? 65536 : (int) openMax;
+    }
+
     pid_t pid = fork();
     if (pid == 0) {
         /* child: only async-signal-safe calls below */
@@ -86,7 +96,7 @@ Java_com_clashlite_app_Native_launchCore(JNIEnv *env, jclass cls, jint tunFd,
             dup2(lf, 2);
             if (lf > 2) close(lf);
         }
-        for (int fd = 3; fd < 4096; fd++) {
+        for (int fd = 3; fd < closeLimit; fd++) {
             if (fd == keep) continue;
             close(fd);
         }

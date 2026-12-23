@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Log
+import android.view.WindowInsets
 import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -32,6 +33,8 @@ class MainActivity : Activity() {
     }
 
     private lateinit var web: WebView
+    private var safeTopDp = 0
+    private var safeBottomDp = 0
     private val pickLock = Any()
     @Volatile
     private var pendingPick: CountDownLatch? = null
@@ -54,6 +57,10 @@ class MainActivity : Activity() {
         s.javaScriptEnabled = true
         s.domStorageEnabled = true
         s.allowFileAccess = true
+        @Suppress("DEPRECATION")
+        s.allowFileAccessFromFileURLs = false
+        @Suppress("DEPRECATION")
+        s.allowUniversalAccessFromFileURLs = false
         s.textZoom = 100
         s.setSupportZoom(false)
         web.webViewClient = object : WebViewClient() {
@@ -61,6 +68,11 @@ class MainActivity : Activity() {
                 val u = request.url.toString()
                 // 只允许本地打包页面，防止外部页面获得 AndroidBridge 能力
                 return !(u.startsWith("file:///android_asset/") || u == "about:blank")
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                applySafeInsetsToWeb()
             }
         }
         web.webChromeClient = object : WebChromeClient() {
@@ -70,10 +82,57 @@ class MainActivity : Activity() {
             }
         }
         web.addJavascriptInterface(Bridge(this), "AndroidBridge")
+        web.setOnApplyWindowInsetsListener { v, insets ->
+            val density = resources.displayMetrics.density.coerceAtLeast(1f)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val sys = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                safeTopDp = (sys.top / density + 0.5f).toInt()
+                safeBottomDp = (sys.bottom / density + 0.5f).toInt()
+            } else {
+                @Suppress("DEPRECATION")
+                safeTopDp = (insets.systemWindowInsetTop / density + 0.5f).toInt()
+                @Suppress("DEPRECATION")
+                safeBottomDp = (insets.systemWindowInsetBottom / density + 0.5f).toInt()
+            }
+            applySafeInsetsToWeb()
+            v.onApplyWindowInsets(insets)
+        }
         setContentView(web)
+        web.requestApplyInsets()
         web.loadUrl("file:///android_asset/web/index.html#plat=android")
 
-        Thread({ Core.startup() }, "clash-startup").start()
+        Thread({
+            Core.startup()
+            handleIncomingIntent(intent)
+        }, "clash-startup").start()
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        if (intent != null) {
+            Thread({ handleIncomingIntent(intent) }, "clash-scheme").start()
+        }
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (!data.scheme.equals("clash", ignoreCase = true)) return
+        val subUrl = data.getQueryParameter("url") ?: return
+        val subName = data.getQueryParameter("name") ?: ""
+        if (subUrl.isNotBlank()) {
+            Log.i(TAG, "收到 clash:// 订阅导入请求")
+            Core.importProfileUrl(subUrl, subName)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        Core.setUiVisible(true)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        Core.setUiVisible(false)
     }
 
     override fun onDestroy() {
@@ -84,6 +143,35 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         moveTaskToBack(true)
+    }
+
+    private fun applySafeInsetsToWeb() {
+        if (isDestroyed || !::web.isInitialized) return
+        val top = safeTopDp
+        val bot = safeBottomDp
+        runOnUiThread {
+            if (!isDestroyed && ::web.isInitialized) {
+                web.evaluateJavascript(
+                    "document.documentElement.style.setProperty('--safe-top','${top}px');" +
+                        "document.documentElement.style.setProperty('--safe-bottom','${bot}px');",
+                    null
+                )
+            }
+        }
+    }
+
+    /** 将异步桥接结果投递回 WebView 主线程。 */
+    fun deliverBridgeResult(reqId: String, jsonPayload: String) {
+        val idLit = JSONObject.quote(reqId)
+        val bodyLit = JSONObject.quote(jsonPayload)
+        runOnUiThread {
+            if (!isDestroyed && ::web.isInitialized) {
+                web.evaluateJavascript(
+                    "window.__onAndroidResult && window.__onAndroidResult($idLit, $bodyLit);",
+                    null
+                )
+            }
+        }
     }
 
     // ---------------- VPN ----------------
@@ -114,7 +202,12 @@ class MainActivity : Activity() {
         }
         runOnUiThread { requestNotificationPermission() }
         return try {
-            startService(Intent(this, ClashVpnService::class.java).setAction(ClashVpnService.ACTION_START))
+            val svc = Intent(this, ClashVpnService::class.java).setAction(ClashVpnService.ACTION_START)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(svc)
+            } else {
+                startService(svc)
+            }
             true
         } catch (e: Exception) {
             Log.e(TAG, "启动 VPN 服务失败: ${e.message}")
@@ -124,7 +217,8 @@ class MainActivity : Activity() {
 
     private fun requestNotificationPermission() {
         if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
             try {
                 requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
             } catch (e: Exception) {
@@ -146,15 +240,7 @@ class MainActivity : Activity() {
     }
 
     fun stopVpn() {
-        try {
-            startService(Intent(this, ClashVpnService::class.java).setAction(ClashVpnService.ACTION_STOP))
-        } catch (e: Exception) {
-            Log.e(TAG, "停止 VPN 服务失败: ${e.message}")
-            try {
-                stopService(Intent(this, ClashVpnService::class.java))
-            } catch (_: Exception) {
-            }
-        }
+        Core.stopVpnDirect()
     }
 
     // ---------------- profile file picker ----------------
