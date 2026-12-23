@@ -19,8 +19,10 @@ user32.IsZoomed.argtypes = [wintypes.HWND]
 user32.IsZoomed.restype = wintypes.BOOL
 user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.GetWindowRect.restype = wintypes.BOOL
-user32.GetSystemMetrics.argtypes = [ctypes.c_int]
-user32.GetSystemMetrics.restype = ctypes.c_int
+user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+user32.MonitorFromWindow.restype = ctypes.c_void_p
+user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+user32.GetMonitorInfoW.restype = wintypes.BOOL
 user32.GetDpiForWindow.argtypes = [wintypes.HWND]
 user32.GetDpiForWindow.restype = wintypes.UINT
 user32.SetForegroundWindow.argtypes = [wintypes.HWND]
@@ -42,6 +44,9 @@ SWP_FRAMECHANGED = 0x0020
 
 WM_NCCALCSIZE = 0x0083
 WM_NCHITTEST = 0x0084
+WM_GETMINMAXINFO = 0x0024
+
+MONITOR_DEFAULTTONEAREST = 2
 
 HTCLIENT = 1
 HTCAPTION = 2
@@ -54,10 +59,6 @@ HTBOTTOM = 15
 HTBOTTOMLEFT = 16
 HTBOTTOMRIGHT = 17
 
-SM_CXSIZEFRAME = 32
-SM_CYSIZEFRAME = 33
-SM_CXPADDEDBORDER = 92
-
 # 与 app.css 对齐：.tbar 高 46px；右上角 .wctl 宽约 110px（留余量 124px）
 TITLE_BAR_PX = 46
 BUTTONS_ZONE_PX = 124
@@ -65,10 +66,29 @@ BUTTONS_ZONE_PX = 124
 _WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
 
 
-class _NCCALCSIZE_PARAMS(ctypes.Structure):
+class _MONITORINFO(ctypes.Structure):
     _fields_ = [
-        ('rgrc', wintypes.RECT * 3),
-        ('lppos', ctypes.c_void_p),
+        ('cbSize', wintypes.DWORD),
+        ('rcMonitor', wintypes.RECT),
+        ('rcWork', wintypes.RECT),
+        ('dwFlags', wintypes.DWORD),
+    ]
+
+
+class _POINT(ctypes.Structure):
+    _fields_ = [
+        ('x', wintypes.LONG),
+        ('y', wintypes.LONG),
+    ]
+
+
+class _MINMAXINFO(ctypes.Structure):
+    _fields_ = [
+        ('ptReserved', _POINT),
+        ('ptMaxSize', _POINT),
+        ('ptMaxPosition', _POINT),
+        ('ptMinTrackSize', _POINT),
+        ('ptMaxTrackSize', _POINT),
     ]
 
 
@@ -95,22 +115,31 @@ class _Frame:
     def _wndproc(self, hwnd, msg, wparam, lparam):
         try:
             if msg == WM_NCCALCSIZE and wparam:
-                if user32.IsZoomed(hwnd):
-                    # 最大化时窗口被系统放大了一个边框厚度，把客户区收回工作区
-                    params = ctypes.cast(lparam, ctypes.POINTER(_NCCALCSIZE_PARAMS)).contents
-                    fx = user32.GetSystemMetrics(SM_CXSIZEFRAME) + user32.GetSystemMetrics(SM_CXPADDEDBORDER)
-                    fy = user32.GetSystemMetrics(SM_CYSIZEFRAME) + user32.GetSystemMetrics(SM_CXPADDEDBORDER)
-                    r = params.rgrc[0]
-                    r.left += fx
-                    r.right -= fx
-                    r.top += fy
-                    r.bottom -= fy
                 return 0
+            if msg == WM_GETMINMAXINFO:
+                if self._apply_work_area(lparam):
+                    return 0
             if msg == WM_NCHITTEST:
                 return self._hit_test(lparam)
         except Exception as e:
             log.debug('wndproc 异常: %s', e)
         return user32.CallWindowProcW(self._prev, hwnd, msg, wparam, lparam)
+
+    def _apply_work_area(self, lparam):
+        """最大化时只铺满工作区而非整块屏幕，避免遮挡任务栏。"""
+        mon = user32.MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST)
+        if not mon:
+            return False
+        mi = _MONITORINFO()
+        mi.cbSize = ctypes.sizeof(_MONITORINFO)
+        if not user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+            return False
+        mmi = ctypes.cast(lparam, ctypes.POINTER(_MINMAXINFO)).contents
+        mmi.ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left
+        mmi.ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top
+        mmi.ptMaxSize.x = mi.rcWork.right - mi.rcWork.left
+        mmi.ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top
+        return True
 
     def _hit_test(self, lparam):
         x = ctypes.c_short(lparam & 0xFFFF).value

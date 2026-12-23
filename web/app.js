@@ -145,6 +145,7 @@ const S = {
   testing: {},       // group -> true
   connSearch: '',
   ruleSearch: '',
+  ruleFilter: 'all',
   selecting: {},     // node name -> true (切换中)
   connTimer: 0
 };
@@ -353,10 +354,13 @@ function paintOverview() {
 
   /* stats */
   const pf = st.profile;
+  const simpleRules = !!(st.settings && st.settings.simple_rules);
   document.getElementById('stNodes').textContent = pf ? String(pf.node_count) : '—';
   document.getElementById('stNodesSub').textContent = pf ? pf.group_count + ' 个分组 · ' + (pf.groups || []).slice(0, 3).join(' / ') : '未导入订阅';
-  document.getElementById('stRules').textContent = pf ? String(pf.rule_count) : '—';
-  document.getElementById('stRulesSub').textContent = pf ? (MODE_LABEL[st.mode] || st.mode).replace('模式', '模式生效中') : '—';
+  document.getElementById('stRules').textContent = pf ? (simpleRules ? '极简' : String(pf.rule_count)) : '—';
+  document.getElementById('stRulesSub').textContent = pf
+    ? (simpleRules ? '7 条生效 · 原 ' + pf.rule_count + ' 条已精简' : (MODE_LABEL[st.mode] || st.mode).replace('模式', '模式生效中'))
+    : '—';
   document.getElementById('stConns').textContent = String(st.conn_count || 0);
   document.getElementById('stConnsSub').textContent = 'TCP ' + (st.tcp || 0) + ' · UDP ' + (st.udp || 0);
   document.getElementById('stSys').textContent = sys ? '已开启' : '未开启';
@@ -595,27 +599,67 @@ function paintConns() {
 }
 
 /* ================= rules ================= */
+const RULE_ROW_LIMIT = 500;
 async function enterRules(c) {
   c.innerHTML = '<div class="page"><div class="card"><div class="empty">加载中…</div></div></div>';
   S.rules = await act(() => Bridge.call('get_rules'));
   if (S.page !== 'rules') return;
   paintRulesShell(c);
 }
+function ruleTargetKey(p) {
+  if (p === 'DIRECT') return 'DIRECT';
+  if (/^REJECT/i.test(p)) return 'REJECT';
+  return p || '—';
+}
+function ruleChipLabel(key) {
+  return key === 'all' ? '全部' : (tgtLabel(key) || '—');
+}
 function paintRulesShell(c) {
   const rules = (S.rules && S.rules.rules) || [];
+  const simple = !!(S.state && S.state.settings && S.state.settings.simple_rules);
   c.innerHTML =
     '<div class="page">' +
       '<div class="cmd">' +
-        '<div class="cmd-l"><h3>规则</h3><span class="pill pill-ghost">共 ' + rules.length + ' 条</span><span class="mut" style="font-size:12px">从上到下匹配，MATCH 兜底</span></div>' +
+        '<div class="cmd-l"><h3>规则</h3><span class="pill pill-ghost" id="ruleCount">共 ' + rules.length + ' 条</span>' +
+          (simple ? '<span class="pill pill-accent">极简规则生效中</span>' : '') +
+          '<span class="mut" style="font-size:12px">从上到下匹配，MATCH 兜底</span></div>' +
         '<div class="cmd-r"><div class="search">' + I.search + '<input id="ruleSearch" placeholder="搜索规则…" value="' + esc(S.ruleSearch) + '"></div></div>' +
       '</div>' +
+      '<div class="chips" id="ruleChips"></div>' +
       '<div class="card rule-list" id="ruleList"></div>' +
     '</div>';
   document.getElementById('ruleSearch').addEventListener('input', e => {
     S.ruleSearch = e.target.value;
     paintRuleRows();
   });
+  document.getElementById('ruleChips').addEventListener('click', e => {
+    const b = e.target.closest('[data-rf]');
+    if (!b) return;
+    S.ruleFilter = b.getAttribute('data-rf');
+    paintRuleChips();
+    paintRuleRows();
+  });
+  paintRuleChips();
   paintRuleRows();
+}
+function paintRuleChips() {
+  const box = document.getElementById('ruleChips');
+  if (!box) return;
+  const rules = (S.rules && S.rules.rules) || [];
+  const counts = {};
+  for (const r of rules) {
+    const k = ruleTargetKey(r.proxy);
+    counts[k] = (counts[k] || 0) + 1;
+  }
+  const keys = Object.keys(counts).sort((a, b) => counts[b] - counts[a]);
+  if (S.ruleFilter !== 'all' && !counts[S.ruleFilter]) S.ruleFilter = 'all';
+  if (!rules.length) { box.innerHTML = ''; box.style.display = 'none'; return; }
+  box.style.display = '';
+  let html = '<button class="chip' + (S.ruleFilter === 'all' ? ' on' : '') + '" data-rf="all">全部 <small>' + rules.length + '</small></button>';
+  html += keys.map(k =>
+    '<button class="chip' + (S.ruleFilter === k ? ' on' : '') + '" data-rf="' + esc(k) + '">' + esc(ruleChipLabel(k)) + ' <small>' + counts[k] + '</small></button>'
+  ).join('');
+  box.innerHTML = html;
 }
 function paintRuleRows() {
   const box = document.getElementById('ruleList');
@@ -623,24 +667,32 @@ function paintRuleRows() {
   const rules = (S.rules && S.rules.rules) || [];
   if (!rules.length) { box.innerHTML = '<div class="empty">还没有规则，请先到「订阅」页导入配置</div>'; return; }
   const q = S.ruleSearch.trim().toLowerCase();
+  const rf = S.ruleFilter;
   let html = '';
+  let matched = 0;
   let shown = 0;
   for (let i = 0; i < rules.length; i++) {
     const r = rules[i];
+    if (rf !== 'all' && ruleTargetKey(r.proxy) !== rf) continue;
     const raw = String(r.type || '');
     const type = ruleTypeLabel(r.type);
-    const matched = !q || String(r.payload || '').toLowerCase().includes(q) || String(r.proxy || '').toLowerCase().includes(q) || type.toLowerCase().includes(q) || raw.toLowerCase().includes(q);
-    if (!matched) continue;
-    if (shown >= 300) break;
+    const tgt = tgtLabel(r.proxy || '');
+    const hit = !q || String(r.payload || '').toLowerCase().includes(q) || String(r.proxy || '').toLowerCase().includes(q) || String(tgt || '').toLowerCase().includes(q) || type.toLowerCase().includes(q) || raw.toLowerCase().includes(q);
+    if (!hit) continue;
+    matched++;
+    if (shown >= RULE_ROW_LIMIT) continue;
     shown++;
     html += '<div class="rule-row">' +
       '<span class="idx">' + (i + 1) + '</span>' +
       '<span class="rt" title="' + esc(raw) + '">' + esc(type) + '</span>' +
       '<span class="payload">' + esc(r.payload || '') + '</span>' +
       '<span class="arrow">' + I.arrow + '</span>' +
-      '<span class="pill ' + tgtCls(r.proxy) + '">' + esc(tgtLabel(r.proxy) || '—') + '</span>' +
+      '<span class="pill ' + tgtCls(r.proxy) + '">' + esc(tgt || '—') + '</span>' +
     '</div>';
   }
+  const cnt = document.getElementById('ruleCount');
+  if (cnt) cnt.textContent = matched === rules.length ? ('共 ' + rules.length + ' 条') : ('显示 ' + matched + ' / 共 ' + rules.length + ' 条');
+  if (matched > shown) html += '<div class="rule-more">仅显示前 ' + shown + ' 条，还有 ' + (matched - shown) + ' 条，请用搜索或筛选缩小范围</div>';
   box.innerHTML = html || '<div class="empty">没有匹配的规则</div>';
 }
 
@@ -664,7 +716,7 @@ function paintSubs(c) {
     ? '<div class="card">' +
         '<div class="card-h"><h3>当前订阅</h3><span class="pill pill-ok">使用中</span></div>' +
         '<div class="pf-name">' + esc(active.name) + '</div>' +
-        '<div class="pf-meta">' + (active.source === 'url' ? '订阅链接' : '本地文件') + ' · ' + active.node_count + ' 个节点 · ' + active.rule_count + ' 条规则</div>' +
+        '<div class="pf-meta">' + (active.source === 'url' ? '订阅链接' : '本地文件') + ' · ' + active.node_count + ' 个节点 · ' + active.rule_count + ' 条规则' + ((S.state && S.state.settings && S.state.settings.simple_rules) ? '（已启用极简规则）' : '') + '</div>' +
         '<div class="pf-meta mut">更新于 ' + fmtTime(active.updated_at) + (active.url ? '<span title="' + esc(active.url) + '"> · ' + esc(maskUrl(active.url)) + '</span>' : '') + '</div>' +
         '<div class="pf-actions">' +
           (active.source === 'url' ? '<button class="btn primary" id="updActive">' + I.refresh + '更新订阅</button>' : '') +
@@ -808,6 +860,7 @@ function paintSettings(c) {
           '<div style="display:flex;gap:6px;align-items:center"><input class="text-input" id="portInput" style="width:74px;text-align:center;padding:6px 8px" value="' + esc(st.mixed_port) + '"><button class="btn" id="portApply">应用</button></div></div>' +
         '<div class="srow"><div><b>' + (IS_AND ? 'VPN 代理' : '系统代理') + '</b><div class="sb">' + (IS_AND ? '开启后通过 VPN 接管本机全部流量（首次需系统授权）' : '自动设置 Windows 系统代理，退出时恢复原设置') + '</div></div><button class="switch' + (st.system_proxy ? ' on' : '') + '" id="swSys" ' + (st.core_running ? '' : 'disabled') + '><i></i></button></div>' +
         '<div class="srow"><div><b>允许局域网连接</b><div class="sb">让同一 Wi-Fi 下的手机等设备共享代理（重启内核后生效）</div></div><button class="switch' + (s.allow_lan ? ' on' : '') + '" id="swLan"><i></i></button></div>' +
+        '<div class="srow"><div><b>极简规则</b><div class="sb">忽略订阅自带分流，仅保留 内网/国内直连 + 其余代理（7 条），修改后自动重启内核</div></div><button class="switch' + (s.simple_rules ? ' on' : '') + '" id="swSimpleRules"><i></i></button></div>' +
       '</div>' +
       startCard +
       '<div class="card">' +
@@ -836,13 +889,19 @@ function paintSettings(c) {
     if (el) el.onclick = async () => {
       const cur = !!(S.state.settings && S.state.settings[key]);
       const r = await act(() => Bridge.call('set_setting', key, !cur));
-      if (r) { if (r.ok) { await refreshState(); paintSettings(c); } else toast(r.error || '设置失败', true); }
+      if (r) {
+        if (r.ok) {
+          if (key === 'simple_rules') toast(!cur ? '极简规则已开启，规则已精简为 7 条' : '已恢复订阅原规则');
+          await refreshState(); paintSettings(c);
+        } else toast(r.error || '设置失败', true);
+      }
     };
   };
   bindSw('swLan', 'allow_lan');
   bindSw('swAutoStart', 'auto_start');
   bindSw('swStartHidden', 'start_hidden');
   bindSw('swCloseToTray', 'close_to_tray');
+  bindSw('swSimpleRules', 'simple_rules');
   document.getElementById('restartCore').onclick = async () => {
     const b = document.getElementById('restartCore');
     b.disabled = true; b.textContent = '重启中…';

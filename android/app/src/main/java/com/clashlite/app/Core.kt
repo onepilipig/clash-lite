@@ -105,7 +105,7 @@ object Core {
             .put("mixed_port", 7897).put("controller_port", 9097).put("secret", "")
             .put("mode", "rule").put("allow_lan", false).put("auto_start", false)
             .put("close_to_tray", true).put("start_hidden", false).put("auto_update", true)
-            .put("system_proxy", false)
+            .put("simple_rules", false).put("system_proxy", false)
         val keys = defaults.keys()
         while (keys.hasNext()) {
             val k = keys.next()
@@ -367,13 +367,13 @@ object Core {
         return raw to analyze(raw)
     }
 
-    private fun applyOverrides(text: String, extra: String): String {
+    private fun applyOverrides(text: String, extra: String, extraManaged: Set<String> = emptySet()): String {
         val sb = StringBuilder()
         var skipping = false
         val topRe = Regex("^([A-Za-z0-9_-]+):")
         for (line in text.lines()) {
             val top = topRe.find(line)
-            if (top != null) skipping = MANAGED_KEYS.contains(top.groupValues[1])
+            if (top != null) skipping = MANAGED_KEYS.contains(top.groupValues[1]) || extraManaged.contains(top.groupValues[1])
             if (!skipping) sb.append(line).append('\n')
         }
         sb.append(extra)
@@ -419,6 +419,43 @@ object Core {
     }
 
     private fun hasTunFd(): Boolean = vpnActive && tunFd >= 3
+
+    private val SIMPLE_RULES_HEAD = listOf(
+        "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+        "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+        "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
+        "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+        "DOMAIN-SUFFIX,cn,DIRECT",
+        "GEOIP,CN,DIRECT"
+    )
+
+    /** 极简规则去向：沿用订阅原 MATCH 的目标，缺失时退回第一个策略组名，再退回 DIRECT。 */
+    private fun simpleRuleTarget(baseText: String): String {
+        val matchRe = Regex("^\\s*-\\s*['\"]?MATCH\\s*,\\s*([^,'\"#]+)", RegexOption.IGNORE_CASE)
+        var target = ""
+        for (line in baseText.lines()) {
+            val m = matchRe.find(line)
+            if (m != null) target = m.groupValues[1].trim()
+        }
+        if (target.isNotEmpty()) return target
+        val topRe = Regex("^[A-Za-z0-9_-]+:")
+        val nameRe = Regex("^\\s*-\\s*name\\s*:\\s*(.+)$")
+        var inGroups = false
+        for (line in baseText.lines()) {
+            if (topRe.containsMatchIn(line)) {
+                inGroups = line.startsWith("proxy-groups:")
+            } else if (inGroups) {
+                val m = nameRe.find(line)
+                if (m != null) return m.groupValues[1].trim().trim('\'', '"')
+            }
+        }
+        return "DIRECT"
+    }
+
+    private fun simpleRulesYaml(baseText: String): String {
+        val rules = SIMPLE_RULES_HEAD + ("MATCH," + simpleRuleTarget(baseText))
+        return "rules:\n" + rules.joinToString("\n") { "  - " + JSONObject.quote(it) } + "\n"
+    }
 
     private fun buildRuntimeConfig(): String? {
         val item = activeItem() ?: return "尚未导入订阅"
@@ -469,8 +506,11 @@ object Core {
             append("  nameserver:\n    - https://dns.alidns.com/dns-query\n    - https://doh.pub/dns-query\n")
             append(tunBlock)
         }
+        val simple = settings.optBoolean("simple_rules", false)
+        val extraManaged = if (simple) setOf("rules", "rule-providers", "sub-rules") else emptySet()
+        val fullOverrides = if (simple) overrides + simpleRulesYaml(baseText) else overrides
         runtimeDir.mkdirs()
-        File(runtimeDir, "config.yaml").writeText(applyOverrides(baseText, overrides))
+        File(runtimeDir, "config.yaml").writeText(applyOverrides(baseText, fullOverrides, extraManaged))
         return null
     }
 
@@ -858,6 +898,7 @@ object Core {
                         .put("close_to_tray", true)
                         .put("start_hidden", false)
                         .put("auto_update", st.optBoolean("auto_update", true))
+                        .put("simple_rules", st.optBoolean("simple_rules", false))
                         .put("data_dir", dataDir.absolutePath)
                 )
         }
@@ -1090,13 +1131,13 @@ object Core {
     }
 
     fun setSetting(key: String, value: Boolean): JSONObject {
-        if (key !in setOf("allow_lan", "auto_start", "auto_update", "close_to_tray", "start_hidden")) {
+        if (key !in setOf("allow_lan", "auto_start", "auto_update", "close_to_tray", "start_hidden", "simple_rules")) {
             return err("未知设置项")
         }
         synchronized(lock) {
             settings.put(key, value)
             saveSettings()
-            if (key == "allow_lan" && activeItem() != null) {
+            if ((key == "allow_lan" || key == "simple_rules") && activeItem() != null) {
                 val e = startCoreLocked()
                 if (e != null) return err(e)
             }

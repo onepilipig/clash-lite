@@ -37,9 +37,10 @@ DEFAULT_SETTINGS = {
     'close_to_tray': True,
     'start_hidden': False,
     'auto_update': True,
+    'simple_rules': False,
     'system_proxy': False,
 }
-ALLOWED_SETTINGS = {'allow_lan', 'auto_start', 'close_to_tray', 'start_hidden', 'auto_update'}
+ALLOWED_SETTINGS = {'allow_lan', 'auto_start', 'close_to_tray', 'start_hidden', 'auto_update', 'simple_rules'}
 MODES = ('rule', 'global', 'direct')
 GROUP_TYPES = ('Selector', 'URLTest', 'Fallback', 'LoadBalance', 'Relay', 'Compatible', 'Pass')
 DELAY_URL = 'http://www.gstatic.com/generate_204'
@@ -111,6 +112,33 @@ def _parse_profile_text(text):
         'groups': groups[:6],
     }
     return raw, stats
+
+
+SIMPLE_RULES_HEAD = [
+    'IP-CIDR,127.0.0.0/8,DIRECT,no-resolve',
+    'IP-CIDR,10.0.0.0/8,DIRECT,no-resolve',
+    'IP-CIDR,172.16.0.0/12,DIRECT,no-resolve',
+    'IP-CIDR,192.168.0.0/16,DIRECT,no-resolve',
+    'DOMAIN-SUFFIX,cn,DIRECT',
+    'GEOIP,CN,DIRECT',
+]
+
+
+def _build_simple_rules(base):
+    """极简规则：内网地址与国内流量直连，其余沿用订阅原 MATCH 的去向（通常为代理组）。"""
+    target = ''
+    for r in (base.get('rules') or []):
+        parts = [x.strip() for x in str(r).split(',')]
+        if len(parts) >= 2 and parts[0].upper() == 'MATCH':
+            target = parts[1]
+    if not target:
+        for g in (base.get('proxy-groups') or []):
+            if isinstance(g, dict) and g.get('name'):
+                target = str(g['name'])
+                break
+    if not target:
+        target = 'DIRECT'
+    return SIMPLE_RULES_HEAD + [f'MATCH,{target}']
 
 
 def _name_from_cd(cd):
@@ -305,6 +333,10 @@ class Backend:
         cfg['geodata-mode'] = False
         cfg['geo-auto-update'] = False
         cfg['find-process-mode'] = 'off'
+        if self.settings.get('simple_rules'):
+            cfg['rules'] = _build_simple_rules(base)
+            cfg.pop('rule-providers', None)
+            cfg.pop('sub-rules', None)
         paths.RUNTIME_CONFIG.write_text(yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False), encoding='utf-8')
         return True, ''
 
@@ -608,6 +640,7 @@ class Backend:
                 'close_to_tray': bool(st.get('close_to_tray')),
                 'start_hidden': bool(st.get('start_hidden')),
                 'auto_update': bool(st.get('auto_update')),
+                'simple_rules': bool(st.get('simple_rules')),
                 'data_dir': str(paths.DATA_DIR),
             },
         }
@@ -791,7 +824,7 @@ class Backend:
                     return {'ok': False, 'error': '写入开机启动项失败'}
             self.settings[key] = value
             self._save_settings()
-            if key == 'allow_lan' and self._active_item():
+            if key in ('allow_lan', 'simple_rules') and self._active_item():
                 r = self.restart_core()
                 if not r.get('ok'):
                     return r

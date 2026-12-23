@@ -9,7 +9,7 @@ window.Mock = {
     { name: 'Australia-AU-1-Rate:0.5', delay: 0 }, { name: 'Germany-DE-1-Rate:1.0', delay: 241 }, { name: 'Estonia-EE-1-Rate:0.1', delay: 298 }
   ],
   now: 'Japan-TY-3-Rate:1.0',
-  mode: 'rule', sys: false, autoUpdate: true, allowLan: false,
+  mode: 'rule', sys: false, autoUpdate: true, allowLan: false, simpleRules: false,
   points: [],
   _seed() {
     let up = 300000, dn = 2400000;
@@ -31,6 +31,10 @@ window.Mock = {
     ['DomainSuffix', 'githubusercontent.com', 'Proxy'], ['DomainSuffix', 'openai.com', 'Proxy'], ['DomainKeyword', 'youtube', 'Proxy'],
     ['GeoSite', 'private', 'DIRECT'], ['IPCIDR', '8.8.8.8/32', 'Proxy'], ['GeoIP', 'CN', 'DIRECT'], ['DomainSuffix', 'cn', 'DIRECT'], ['Match', '', 'Proxy']
   ],
+  simpleRuleList: [
+    ['IPCIDR', '127.0.0.0/8', 'DIRECT'], ['IPCIDR', '10.0.0.0/8', 'DIRECT'], ['IPCIDR', '172.16.0.0/12', 'DIRECT'],
+    ['IPCIDR', '192.168.0.0/16', 'DIRECT'], ['DomainSuffix', 'cn', 'DIRECT'], ['GeoIP', 'CN', 'DIRECT'], ['Match', '', 'Proxy']
+  ],
   async call(method, args) {
     if (!this.points.length) this._seed();
     switch (method) {
@@ -44,7 +48,7 @@ window.Mock = {
           current_node: { group: 'Proxy', name: this.now, type: 'Trojan', delay: nd ? nd.delay : null },
           traffic: { up: 168000000, down: 1240000000, up_rate: last[0], down_rate: last[1], points: pts },
           conn_count: this.conns.length, tcp: 4, udp: 1,
-          settings: { allow_lan: this.allowLan, auto_start: true, close_to_tray: true, start_hidden: false, auto_update: this.autoUpdate, data_dir: 'D:\\data\\clash-lite\\data' }
+          settings: { allow_lan: this.allowLan, auto_start: true, close_to_tray: true, start_hidden: false, auto_update: this.autoUpdate, simple_rules: this.simpleRules, data_dir: 'D:\\data\\clash-lite\\data' }
         };
       }
       case 'get_proxies': {
@@ -63,9 +67,9 @@ window.Mock = {
       }
       case 'close_all_connections': this.conns = []; return { ok: true };
       case 'close_connection': this.conns.splice(parseInt(args[0].slice(1), 10), 1); return { ok: true };
-      case 'get_rules': return { rules: this.rules.map(r => ({ type: r[0], payload: r[1], proxy: r[2] })) };
+      case 'get_rules': return { rules: (this.simpleRules ? this.simpleRuleList : this.rules).map(r => ({ type: r[0], payload: r[1], proxy: r[2] })) };
       case 'get_profiles': return { profiles: [{ id: 'p1', name: 'demo-profile', source: 'file', url: '', node_count: 40, rule_count: 478, updated_at: 1765948020, active: true }] };
-      case 'set_setting': if (args[0] === 'auto_update') this.autoUpdate = !!args[1]; if (args[0] === 'allow_lan') this.allowLan = !!args[1]; return { ok: true };
+      case 'set_setting': if (args[0] === 'auto_update') this.autoUpdate = !!args[1]; if (args[0] === 'allow_lan') this.allowLan = !!args[1]; if (args[0] === 'simple_rules') this.simpleRules = !!args[1]; return { ok: true };
       case 'set_port': return { ok: true };
       case 'restart_core': return { ok: true };
       case 'import_profile_url': return { ok: false, error: '预览模式不支持导入' };
