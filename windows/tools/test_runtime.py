@@ -122,6 +122,34 @@ class RuntimeTests(unittest.TestCase):
             self.assertFalse(b.settings['tun_mode'])
             self.assertTrue(b.core_alive)
 
+    def test_service_upgrade_startup(self):
+        b = self.b
+        with patch.object(b, '_try_import_cfw'), patch.object(tun_service, 'status', return_value=1), \
+                patch.object(tun_service, 'versions', side_effect=[(1, 2), (2, 2)]), \
+                patch.object(tun_service, '_elevate') as run:
+            b.startup()
+            run.assert_called_once_with('lite-update')
+            self.assertEqual(b.get_state()['service_version'], 2)
+
+    def test_service_upgrade_skip(self):
+        with patch.object(tun_service, 'versions') as versions, patch.object(tun_service, '_elevate') as run:
+            for pair in [(0, 0), (2, 2), (3, 2)]:
+                versions.return_value = pair
+                self.assertTrue(self.b.update_tun_service()['ok'])
+            run.assert_not_called()
+
+    def test_service_upgrade_cancel_retry(self):
+        with patch.object(tun_service, 'versions', return_value=(1, 2)), \
+                patch.object(tun_service, 'status', return_value=1), \
+                patch.object(tun_service, '_elevate', side_effect=OSError('cancelled')):
+            self.assertFalse(self.b.update_tun_service()['ok'])
+            self.assertEqual(self.b._service_versions, (1, 2))
+        with patch.object(tun_service, 'status', return_value=1), \
+                patch.object(tun_service, '_elevate', side_effect=OSError('failed')), \
+                patch.object(tun_service, 'start') as restart:
+            self.assertRaises(OSError, tun_service.upgrade, (7897, 42))
+            restart.assert_called_once_with(7897, 42)
+
     def test_service_install_cancelled(self):
         with patch.object(tun_service, 'manage', side_effect=OSError('cancelled')):
             self.assertFalse(self.b.manage_tun_service(True)['ok'])

@@ -1372,11 +1372,15 @@ function paintSettings(c) {
   const curTheme = s.theme || 'light';
 
   const installed = st.tun_service > 0;
+  const upgrade = installed && st.service_version > 0 && st.service_version < st.service_latest;
   const tunRow = IS_AND ? '' :
     '<div class="srow"><div><b>Windows 服务模式</b><div class="sb">' +
       (st.tun_service === -1 ? '服务不可访问，请检查当前账户权限' : installed ?
         (st.tun_service === 4 ? '运行中' : '已安装，开启 TUN 时启动') : '首次安装需管理员授权，之后无需提权重启') +
-      '</div></div><button class="btn sm" id="tunService"' + (s.tun_mode || S.serviceBusy ? ' disabled' : '') + '>' +
+      (installed && st.service_version ? ' · v' + st.service_version + (upgrade ? ' · 有新版 v' + st.service_latest : ' · 已是最新') : '') +
+      '</div></div>' +
+      (upgrade ? '<button class="btn sm" id="tunUpgrade"' + (S.serviceBusy ? ' disabled' : '') + '>升级服务</button>' : '') +
+      '<button class="btn sm" id="tunService"' + (s.tun_mode || S.serviceBusy ? ' disabled' : '') + '>' +
       (S.serviceBusy ? '处理中…' : installed ? '卸载服务' : '安装服务') + '</button></div>' +
     '<div class="srow"><div><b>TUN 虚拟网卡模式</b><div class="sb">接管终端、UDP 等未使用系统代理的流量</div></div>' +
       '<div style="display:flex;gap:8px;align-items:center">' +
@@ -1447,7 +1451,7 @@ function paintSettings(c) {
       '</div>' +
       '<div class="card">' +
         '<div class="card-h"><h3>关于</h3></div>' +
-        '<div class="srow"><div><b>Clash Lite</b><div class="sb">v0.1.2 · 双端共用轻量界面</div></div><span class="val">' + (IS_AND ? 'Android 版' : 'Windows 桌面版') + '</span></div>' +
+        '<div class="srow"><div><b>Clash Lite</b><div class="sb">v' + esc(st.app_version || '0.1.2') + ' · 双端共用轻量界面</div></div><span class="val">' + (IS_AND ? 'Android 版' : 'Windows 桌面版') + '</span></div>' +
         '<div class="srow"><div><b>配置文件位置</b><div class="sb">订阅与设置都保存在数据目录，可整体备份迁移</div></div></div>' +
       '</div>' +
     '</div></div>';
@@ -1519,13 +1523,16 @@ function paintSettings(c) {
   }
 
   const service = document.getElementById('tunService');
-  if (service) service.onclick = async () => {
+  const updateService = document.getElementById('tunUpgrade');
+  if (service) service.onclick = () => changeService(false);
+  if (updateService) updateService.onclick = () => changeService(true);
+  async function changeService(update) {
     if (S.serviceBusy) return;
     S.serviceBusy = true;
     paintSettings(c);
     try {
-      const r = await act(() => Bridge.call('manage_tun_service', !installed));
-      if (r && r.ok) toast(installed ? '服务已卸载' : '服务已安装，现在可以开启 TUN');
+      const r = await act(() => update ? Bridge.call('update_tun_service') : Bridge.call('manage_tun_service', !installed));
+      if (r && r.ok) toast(update ? '服务已升级' : installed ? '服务已卸载' : '服务已安装，现在可以开启 TUN');
       else if (r) toast(r.error, true);
       await refreshState();
     } finally {

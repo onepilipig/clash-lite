@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"time"
@@ -31,9 +32,10 @@ func runLiteCommand() {
 	switch os.Args[1] {
 	case "lite-tun":
 		err = svc.Run(serviceName, tunService{})
-	case "lite-install", "lite-remove":
+	case "lite-install", "lite-remove", "lite-update":
 		err = manageService(os.Args)
 	case "lite-check":
+		fmt.Println("ClashLiteTun/revision=2;")
 		_, err = executor.ParseWithBytes(relayConfig(7897))
 	default:
 		return
@@ -60,6 +62,9 @@ func manageService(args []string) error {
 		return err
 	}
 	defer scm.Disconnect()
+	if args[1] == "lite-update" {
+		return upgradeService(scm, target, args[2:])
+	}
 	if args[1] == "lite-remove" {
 		service, err := scm.OpenService(serviceName)
 		if err != nil {
@@ -102,15 +107,6 @@ func manageService(args []string) error {
 	if err != nil {
 		return err
 	}
-	src, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
 	if err = os.Mkdir(dir, 0755); err != nil {
 		return err
 	}
@@ -121,17 +117,8 @@ func manageService(args []string) error {
 			os.Remove(dir)
 		}
 	}()
-	out, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0755)
-	if err != nil {
+	if err = copySelf(target); err != nil {
 		return err
-	}
-	_, err = io.Copy(out, in)
-	closeErr := out.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
 	}
 	service, err := scm.CreateService(serviceName, target, mgr.Config{StartType: mgr.StartManual, DisplayName: "Clash Lite TUN"}, "lite-tun")
 	if err != nil {
@@ -144,6 +131,112 @@ func manageService(args []string) error {
 	}
 	installed = true
 	return nil
+}
+
+func copySelf(target string) error {
+	src, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0755)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, in)
+	closeErr := out.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return nil
+}
+
+// Replace only the fixed relay, preserving the SCM registration and ACL.
+func upgradeService(scm *mgr.Mgr, target string, resume []string) error {
+	service, err := scm.OpenService(serviceName)
+	if err != nil {
+		return err
+	}
+	defer service.Close()
+	cfg, err := service.Config()
+	if err != nil || cfg.BinaryPathName != `"`+target+`" lite-tun` {
+		return windows.ERROR_INVALID_DATA
+	}
+	state, err := service.Query()
+	if err != nil {
+		return err
+	}
+	if !(len(resume) == 0 && state.State == svc.Stopped || len(resume) == 3 && state.State == svc.Running) {
+		return windows.ERROR_BUSY
+	}
+	next, backup := target+".new.exe", target+".bak"
+	os.Remove(next)
+	defer os.Remove(next)
+	if err = copySelf(next); err != nil {
+		return err
+	}
+	if err = exec.Command(next, "lite-check").Run(); err != nil {
+		return err
+	}
+	os.Remove(backup)
+	if err = os.Link(target, backup); err != nil {
+		return err
+	}
+	defer func() {
+		if err == nil || len(resume) == 0 {
+			os.Remove(backup)
+		}
+	}()
+	if len(resume) > 0 {
+		if _, err = service.Control(svc.Stop); err != nil {
+			return err
+		}
+		if err = waitState(service, svc.Stopped); err != nil {
+			return err
+		}
+	}
+	if err = os.Rename(next, target); err != nil {
+		return err
+	}
+	if len(resume) == 0 {
+		return nil
+	}
+	if err = service.Start(resume...); err == nil {
+		err = waitState(service, svc.Running)
+	}
+	if err != nil {
+		if waitState(service, svc.Stopped) == nil {
+			if restore := os.Rename(backup, target); restore != nil {
+				return restore
+			}
+		}
+		return err
+	}
+	return nil
+}
+
+func waitState(service *mgr.Service, want svc.State) error {
+	for i := 0; i < 120; i++ {
+		state, err := service.Query()
+		if err != nil {
+			return err
+		}
+		if state.State == want {
+			return nil
+		}
+		if state.State == svc.Stopped {
+			return errors.New("relay failed to start")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return windows.ERROR_TIMEOUT
 }
 
 func relayConfig(port int) []byte {

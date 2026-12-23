@@ -1,6 +1,7 @@
-"""Demand-start TUN service. Only installation/removal requires UAC."""
+"""Demand-start TUN service. Only installation, upgrades and removal requires UAC."""
 import ctypes as c
 from ctypes import wintypes as w
+import mmap
 import os
 import re
 import socket
@@ -95,6 +96,61 @@ def interface():
     return alias.value
 
 
+def _revision(path):
+    # Only read the lite-check marker. v0.1.2 had no marker.
+    with open(path, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
+        match = re.search(rb'ClashLiteTun/revision=(\d+);', image)
+        return int(match[1]) if match else 1
+
+
+def versions():
+    if status() <= 0:
+        return 0, 0
+    try:
+        relay = os.path.join(os.environ['ProgramFiles'], NAME, 'relay.exe')
+        return _revision(relay), _revision(paths.CORE_EXE)
+    except (OSError, ValueError):
+        return 0, 0
+
+
+class _ExecuteInfo(c.Structure):
+    _fields_ = [('size', w.DWORD), ('mask', w.ULONG), ('hwnd', w.HWND),
+                ('verb', w.LPCWSTR), ('file', w.LPCWSTR), ('params', w.LPCWSTR),
+                ('dir', w.LPCWSTR), ('show', c.c_int), ('instance', w.HANDLE),
+                ('items', c.c_void_p), ('cls', w.LPCWSTR), ('key', w.HKEY),
+                ('hotkey', w.DWORD), ('icon', w.HANDLE), ('process', w.HANDLE)]
+
+
+def _elevate(args):
+    # Wait for the bundled helper. A stopped service stays stopped on update.
+    info = _ExecuteInfo(c.sizeof(_ExecuteInfo), 0x40 | 0x100, None, 'runas',
+                        str(paths.CORE_EXE), args, str(paths.CORE_EXE.parent))
+    if not c.windll.shell32.ShellExecuteExW(c.byref(info)):
+        raise OSError('未获得管理员授权')
+    proc = w.HANDLE(info.process)
+    kernel = c.windll.kernel32
+    try:
+        code = w.DWORD()
+        if kernel.WaitForSingleObject(proc, 60000) != 0:
+            raise OSError('等待服务操作超时，请检查服务状态')
+        if not kernel.GetExitCodeProcess(proc, c.byref(code)) or code.value:
+            raise OSError('服务操作失败，请检查服务状态和权限')
+    finally:
+        kernel.CloseHandle(proc)
+
+
+def upgrade(resume=None):
+    args = 'lite-update'
+    if resume:
+        port, pid = resume
+        args += f' {port} {os.getpid()} {pid}'
+    try:
+        _elevate(args)
+    finally:
+        if resume and status() == STOPPED:
+            start(*resume)
+
+
 def manage(install):
     args = 'lite-remove'
     if install:
@@ -104,13 +160,6 @@ def manage(install):
         if not sid:
             raise OSError('无法识别 Windows 用户')
         args = 'lite-install ' + sid[0].decode('ascii')
-    # Always use the bundled installer, never a downloaded or user-selected core.
-    shell = c.windll.shell32.ShellExecuteW
-    shell.restype = c.c_void_p
-    if (shell(None, 'runas', str(paths.CORE_EXE), args, str(paths.CORE_EXE.parent), 0) or 0) <= 32:
-        raise OSError('未获得管理员授权')
-    for _ in range(60):
-        if status() == (STOPPED if install else 0):
-            return
-        time.sleep(.2)
-    raise OSError('服务操作未完成，请检查权限或是否有同名服务')
+    _elevate(args)
+    if status() != (STOPPED if install else 0):
+        raise OSError('服务操作未完成，请检查服务状态')

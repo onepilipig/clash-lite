@@ -4,7 +4,7 @@
 
 ## 下载
 
-**v0.1.2 Windows 修复版** 已替换单文件版和便携版，修复首次开启 TUN 时服务停在“正在启动”的问题。版本号不变，安卓包未变。已安装旧版 Windows 服务的用户请按[升级步骤](dist/使用说明.md#更新已安装的-windows-服务)重新安装服务。
+**Windows v0.1.3** 启动时自动检查已安装的 TUN 服务。服务有新版时，确认一次管理员授权即可[原地升级](dist/使用说明.md#更新已安装的-windows-服务)，无需卸载重装。Android 主应用仍为 v0.1.2。
 
 | 平台 | 安装包 | 说明 |
 |---|---|---|
@@ -12,7 +12,7 @@
 | Windows (x64) | [ClashLite.exe](https://github.com/onepilipig/clash-lite/releases/latest/download/ClashLite.exe) | 单文件绿色版，内置 mihomo 内核与离线 `Country.mmdb`（另支持 `onedir` 极速绿色目录版） |
 | Android (arm64-v8a) | [ClashLite-Android.apk](https://github.com/onepilipig/clash-lite/releases/latest/download/ClashLite-Android.apk) | 基于 VpnService（IPv4 + IPv6 TUN），首次开启需授权 VPN |
 
-[Android 独立内核包 v1.19.35](https://github.com/onepilipig/clash-lite/releases/download/v0.1.2/ClashLite-Core-v1.19.35.apk) 供单独切换内核使用。主应用已经内置同版本，无需重复安装。
+[Android 独立内核包 v1.19.35](https://github.com/onepilipig/clash-lite/releases/latest/download/ClashLite-Core-v1.19.35.apk) 供单独切换内核使用。主应用已经内置同版本，无需重复安装。
 
 上表链接始终指向最新 Release，可用 [SHA256SUMS.txt](https://github.com/onepilipig/clash-lite/releases/latest/download/SHA256SUMS.txt) 核对文件。全部版本见 [Releases](https://github.com/onepilipig/clash-lite/releases)。
 
@@ -83,6 +83,8 @@
 ### Windows 服务模式（客户端 v0.1.2 起）
 
 普通用户在「设置 → 代理 → Windows 服务模式」点击「安装服务」并通过一次 UAC 授权。安装器将固定的内置程序复制到 Program Files 的 ClashLiteTun 目录，注册手动启动的服务，只向安装账户授予查询和启停权限。服务运行固定 TUN 转发配置，不接受自定义程序路径或订阅。流量经回环 SOCKS5 交给用户态内核分流。关闭 TUN 后服务退出，无需常驻。
+
+启动时仅升级已安装且版本较低的服务。确认一次 UAC 后原地更新，保留服务注册和权限。可在设置里查看版本并重试。发布服务改动时递增 `windows/service/clashlite_windows.go` 中的 `ClashLiteTun/revision=N;` 标记，重新构建内置内核。无标记的旧服务按 v1 处理。
 
 Windows 服务入口在 Go 的 `main()` 中执行。不要把 `svc.Run` 移入 `init()`，否则 Windows 服务回调会等待包初始化完成，服务无法进入运行状态。独立更新 mihomo 不会替换已安装的服务组件。
 

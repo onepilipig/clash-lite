@@ -495,6 +495,7 @@ def _rotate_log():
 
 class Backend:
     def __init__(self):
+        self._service_versions = (0, 0)
         self._core_update_lock = threading.Lock()
         self._relay_if = None
         self._relay_active = False
@@ -1193,6 +1194,10 @@ class Backend:
         if self.settings.get('system_proxy'):
             self.settings['system_proxy'] = False
             self._save_settings()
+        # Before starting the core, while the previous relay is normally stopped.
+        result = self.update_tun_service()
+        if not result['ok']:
+            log.warning('Windows 服务未升级: %s', result['error'])
         self._try_import_cfw()
         item = self._active_item()
         if item:
@@ -1270,6 +1275,9 @@ class Backend:
             'controller_port': int(st.get('controller_port', 9097)),
             'is_admin': _is_admin(),
             'tun_service': tun_service.status(),
+            'app_version': paths.APP_VERSION,
+            'service_version': self._service_versions[0],
+            'service_latest': self._service_versions[1],
             'profile': profile,
             'current_node': cur,
             'traffic': {
@@ -1707,14 +1715,33 @@ class Backend:
             self._notify_tray()
             return {'ok': True}
 
+    def update_tun_service(self):
+        with self._lock:
+            current, latest = self._service_versions = tun_service.versions()
+            if not current or current >= latest:
+                return dict(ok=True)
+            resume = (self.settings['mixed_port'], self._proc.pid) if self._relay_active else None
+            if tun_service.status() != (tun_service.RUNNING if resume else tun_service.STOPPED):
+                return dict(ok=False, error='服务正忙，请稍后重试')
+            try:
+                tun_service.upgrade(resume)
+                self._service_versions = tun_service.versions()
+                if self._service_versions[0] != latest:
+                    raise OSError('服务版本核对失败')
+                return dict(ok=True)
+            except OSError as e:
+                return dict(ok=False, error=str(e))
+
     def manage_tun_service(self, install):
-        if self.settings.get('tun_mode'):
-            return dict(ok=False, error='请先关闭 TUN')
-        try:
-            tun_service.manage(bool(install))
-            return dict(ok=True)
-        except OSError as e:
-            return dict(ok=False, error=str(e))
+        with self._lock:
+            if self.settings.get('tun_mode'):
+                return dict(ok=False, error='请先关闭 TUN')
+            try:
+                tun_service.manage(bool(install))
+                self._service_versions = tun_service.versions()
+                return dict(ok=True)
+            except OSError as e:
+                return dict(ok=False, error=str(e))
 
     def restart_as_admin(self):
         """以管理员身份重新拉起当前程序（用于开启 Windows TUN 模式）。"""
