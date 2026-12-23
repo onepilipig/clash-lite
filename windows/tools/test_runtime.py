@@ -1,0 +1,114 @@
+"""隔离回归测试。python -B windows/tools/test_runtime.py"""
+import socket
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import backend
+import paths
+import sysproxy
+
+
+class RuntimeTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        for k, v in vars(paths).copy().items():
+            if isinstance(v, Path) and v.is_relative_to(paths.APP_ROOT / 'data'):
+                self.enterContext(patch.object(paths, k, root / v.relative_to(paths.APP_ROOT / 'data')))
+        self.b = backend.Backend()
+        self.reg = {'ProxyEnable': [0, 4], 'ProxyServer': ['old', 1]}
+        self.enterContext(patch.multiple(sysproxy, _read=self.reg.get, _notify=Mock(),
+            _write=lambda k, v, t: self.reg.update({k: [v, t]}), _delete=lambda k: self.reg.pop(k, None)))
+        self.addCleanup(self.b.shutdown)
+
+    def test_proxy(self):
+        path = paths.SYSPROXY_BACKUP
+        original = self.reg.copy()
+        sysproxy.enable('127.0.0.1', 7897, path)
+        sysproxy.enable('127.0.0.1', 7898, path, reapply=True)
+        with patch.object(sysproxy, '_delete', side_effect=PermissionError):
+            self.assertRaises(PermissionError, sysproxy.disable, path)
+        self.assertTrue(path.exists())
+        sysproxy.disable(path)
+        self.assertEqual(self.reg, original)
+        sysproxy.enable('127.0.0.1', 7897, path)
+        self.reg['ProxyServer'] = ['other', 1]
+        self.assertFalse(sysproxy.enable('127.0.0.1', 7898, path, reapply=True))
+        sysproxy.disable(path)
+        sysproxy.disable(path)
+        self.assertEqual(sysproxy.current(), {'server': 'other', 'enabled': True})
+
+    def test_retry_limit(self):
+        b = self.b
+        b._want_core = b.core_alive = True
+        b._proc = Mock()
+        b._proc.poll.return_value = 1
+        b.settings['system_proxy'] = True
+        sysproxy.enable('127.0.0.1', 7897, paths.SYSPROXY_BACKUP)
+        with patch.object(backend.time, 'monotonic') as clock, patch.object(b, '_build_runtime_config',
+                return_value=(False, 'simulated')) as build, self.assertLogs(level='ERROR'):
+            for clock.return_value in range(100, 200):
+                b._tick()
+        self.assertEqual(build.call_count, 5)
+        self.assertFalse(b._want_core or b.settings['system_proxy'] or sysproxy.current()['enabled'])
+
+    def test_sampling(self):
+        b = self.b
+        b._want_core = b.core_alive = True
+        b._proc = Mock()
+        b._proc.poll.return_value = None
+        b.set_ui_visible(False)
+        b._api = Mock(return_value={'connections': [{'id': '1'}], 'downloadTotal': 42})
+        with patch.object(backend.time, 'monotonic', return_value=100) as clock:
+            b._tick()
+            b._tick()
+            self.assertEqual(b.get_connections()['downloadTotal'], 42)
+            self.assertEqual(b.get_connections()['connections'][0]['id'], '1')
+            self.assertEqual(b._api.call_count, 1)
+            clock.return_value += 10
+            b._api.return_value = {}
+            b._tick()
+            self.assertEqual(b.get_connections()['closed'][0]['id'], '1')
+
+    def test_rotation(self):
+        path = paths.LOGS_DIR / 'core.log'
+        with backend._open_core_log(path) as f:
+            f.write(b'x' * (6 << 20))
+            f.flush()
+            backend._rotate_log()
+            f.write(b'new')
+        self.assertEqual(path.read_bytes(), b'new')
+        self.assertEqual(path.with_suffix('.log.1').stat().st_size, 5 << 20)
+
+    def test_real_core(self):
+        b = self.b
+        with socket.socket() as a, socket.socket() as c:
+            for sock, key in [(a, 'mixed_port'), (c, 'controller_port')]:
+                sock.bind(('127.0.0.1', 0))
+                b.settings[key] = sock.getsockname()[1]
+        b.index = {'active': 'local', 'items': [{'id': 'local', 'file': 'test.yaml'}]}
+        profile = paths.PROFILES_DIR / 'test.yaml'
+        profile.write_text('proxies: [{name: Local, type: direct}]\nrules: ["MATCH,DIRECT"]')
+        self.assertEqual(b.start_core(), (True, ''))
+        b._tick()
+        self.assertTrue(b.get_state()['core_running'])
+        b._proc.kill()
+        b._proc.wait(timeout=4)
+        profile.rename(profile.with_suffix('.off'))
+        with self.assertLogs(level='ERROR'):
+            b._tick()
+        self.assertTrue(b._want_core)
+        profile.with_suffix('.off').rename(profile)
+        b._next_restart_at = 0
+        b._tick()
+        self.assertTrue(b.core_alive)
+        self.assertEqual(b.reload_core(), (True, ''))
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

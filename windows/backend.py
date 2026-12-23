@@ -2,6 +2,8 @@
 所有供前端调用的方法统一返回可 JSON 序列化的 dict。"""
 import base64
 import ctypes
+import _winapi
+import msvcrt
 import json
 import logging
 import os
@@ -471,6 +473,23 @@ def _clean_custom_rules(raw_rules):
     return out
 
 
+def _open_core_log(path):
+    # 子进程继承仅追加句柄，截断后不会从旧偏移量写入空洞。
+    handle = _winapi.CreateFile(str(path), 4, 3, 0, 4, 0, 0)  # FILE_APPEND_DATA, OPEN_ALWAYS
+    return os.fdopen(msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_BINARY), 'wb')
+
+
+def _rotate_log():
+    path = paths.LOGS_DIR / 'core.log'
+    if path.exists() and path.stat().st_size >= 5 * 1024 * 1024:
+        with path.open('r+b') as f:
+            # 仅保留最近的 5 MiB，避免日志突增时无界复制。
+            f.seek(-5 * 1024 * 1024, os.SEEK_END)
+            with path.with_suffix('.log.1').open('wb') as out:
+                shutil.copyfileobj(f, out)
+            f.truncate(0)
+
+
 class Backend:
     def __init__(self):
         self._window = None
@@ -499,6 +518,7 @@ class Backend:
         self._crash_count = 0
         self._next_restart_at = 0.0
         self._ui_visible = True
+        self._last_sample = self._log_check = 0.0
         self._stop = threading.Event()
 
     def _notify_tray(self):
@@ -774,6 +794,8 @@ class Backend:
     def _stop_core_proc(self):
         p = self._proc
         self._proc = None
+        self._active_conns_map.clear()
+        self._last_sample = 0.0
         self.core_alive = False
         if p is not None and p.poll() is None:
             try:
@@ -833,14 +855,11 @@ class Backend:
             self._ensure_geodata()
             core_log_path = paths.LOGS_DIR / 'core.log'
             try:
-                if core_log_path.exists() and core_log_path.stat().st_size > 5 * 1024 * 1024:
-                    bak = paths.LOGS_DIR / 'core.log.1'
-                    bak.unlink(missing_ok=True)
-                    core_log_path.replace(bak)
-            except OSError:
-                pass
+                _rotate_log()
+            except OSError as e:
+                log.warning('日志轮转失败: %s', e)
             try:
-                core_log = open(core_log_path, 'ab')
+                core_log = _open_core_log(core_log_path)
             except OSError:
                 core_log = subprocess.DEVNULL
             creation = 0x08000000 if os.name == 'nt' else 0  # CREATE_NO_WINDOW
@@ -874,7 +893,7 @@ class Backend:
                 return False, '内核启动失败' + (f'：{tail}' if tail else '')
             self.core_alive = True
             self._want_core = True
-            self._core_started_at = time.time()
+            self._core_started_at = time.monotonic()
             self._last_totals = None
             self._last_tick = None
             self._refresh_proxies()
@@ -916,18 +935,17 @@ class Backend:
             ok, err = self.start_core()
             if not ok:
                 if was_sys:
-                    try:
-                        sysproxy.disable(paths.SYSPROXY_BACKUP)
-                    except Exception:
-                        pass
-                    self.settings['system_proxy'] = False
-                    self._save_settings()
+                    self.set_system_proxy(False)
                 return {'ok': False, 'error': err}
             if was_sys:
                 try:
-                    sysproxy.enable('127.0.0.1', int(self.settings['mixed_port']), paths.SYSPROXY_BACKUP)
+                    if not sysproxy.enable('127.0.0.1', int(self.settings['mixed_port']),
+                                           paths.SYSPROXY_BACKUP, reapply=True):
+                        self.settings['system_proxy'] = False
+                        self._save_settings()
                 except Exception as e:
-                    log.warning('系统代理重新应用失败: %s', e)
+                    self.set_system_proxy(False)
+                    return {'ok': False, 'error': f'系统代理重新应用失败: {e}'}
             return {'ok': True}
 
     # ---------------- sampler / watchdog ----------------
@@ -935,41 +953,48 @@ class Backend:
         self._ui_visible = bool(visible)
         return {'ok': True}
 
+    def _give_up(self):
+        self._want_core = False
+        log.error('内核连续重启失败，已暂停重试')
+        if self.settings.get('system_proxy'):
+            self.set_system_proxy(False)
+        self._notify_tray()
+
     def _tick(self):
-        now = time.time()
+        now = time.monotonic()
         with self._lock:
             p = self._proc
-            want = self._want_core
-            alive_flag = self.core_alive
-            if want and p is not None and p.poll() is not None:
-                rc = p.returncode
+            if not self._want_core:
+                if self.settings.get('system_proxy') and not self.core_alive:
+                    self.set_system_proxy(False)
+                return
+            if p is None or p.poll() is not None or not self.core_alive:
                 self.core_alive = False
-                if now - self._core_started_at > 60:
-                    self._crash_count = 0
+                self.traffic.update(up_rate=0, down_rate=0)
+                self._stat = dict(conn=0, tcp=0, udp=0)
                 if self._crash_count >= 5:
-                    log.error('内核连续崩溃 %d 次，已暂停自动重启（请查看日志后手动重启）', self._crash_count)
-                    self._want_core = False
+                    self._give_up()
                     return
                 if now < self._next_restart_at:
                     return
-                delay = min(30.0, 1.5 * (2 ** self._crash_count))
                 self._crash_count += 1
-                self._next_restart_at = now + delay
-                log.warning('内核异常退出 (code=%s)，第 %d 次自动重启', rc, self._crash_count)
-                ok, err = self.start_core()
+                try:
+                    ok, err = self.start_core()
+                except Exception as e:
+                    ok, err = False, str(e)
+                self._next_restart_at = time.monotonic() + 1.5 * 2 ** (self._crash_count - 1)
                 if not ok:
-                    log.error('内核自动重启失败: %s', err)
+                    log.error('第 %d 次自动重启失败: %s', self._crash_count, err)
+                    self._want_core = True
+                    if self._crash_count >= 5:
+                        self._give_up()
                 return
-            running = bool(want and p is not None and p.poll() is None and alive_flag)
-            if not running:
-                if not (want and p is not None and p.poll() is None):
-                    self.core_alive = False
-                    self.traffic.update({'up_rate': 0, 'down_rate': 0})
-                    self._pts.append([0, 0])
-                    self._stat = {'conn': 0, 'tcp': 0, 'udp': 0}
-                    self._last_totals = None
+            if now - self._core_started_at >= 60:
+                self._crash_count = 0
+            if not self._ui_visible and now - self._last_sample < 10:
                 return
-            need_proxies = (now - self._last_proxies_refresh) >= 10.0
+            self._last_sample = now
+            need_proxies = self._ui_visible and time.time() - self._last_proxies_refresh >= 10
 
         # 网络 IO 全部放在锁外执行，避免阻塞前端 API
         try:
@@ -987,7 +1012,7 @@ class Backend:
         tcp = sum(1 for x in conns if (x.get('metadata') or {}).get('network') == 'tcp')
 
         with self._lock:
-            if not self.core_alive:
+            if self._proc is not p or not self.core_alive:
                 return
             # 追踪已关闭的历史连接（最多保留 100 条）
             cur_map = {}
@@ -1015,8 +1040,6 @@ class Backend:
             self._last_tick = now_t
             self.traffic = {'up': up, 'down': down, 'up_rate': ur, 'down_rate': dr}
             self._pts.append([int(round(ur)), int(round(dr))])
-            if now_t - self._core_started_at > 60:
-                self._crash_count = 0
 
         if need_proxies:
             self._refresh_proxies()
@@ -1026,9 +1049,12 @@ class Backend:
             t0 = time.time()
             try:
                 self._tick()
+                if time.monotonic() >= self._log_check:
+                    self._log_check = time.monotonic() + 15
+                    _rotate_log()
             except Exception as e:
                 log.debug('sampler 异常: %s', e)
-            interval = 1.0 if self._ui_visible else 3.0
+            interval = 1.0 if self._ui_visible or not self.core_alive else 2.0
             self._stop.wait(max(0.2, interval - (time.time() - t0)))
 
     def _autoupdate_loop(self):
@@ -1055,7 +1081,7 @@ class Backend:
         # 上次异常退出可能残留系统代理设置 → 先恢复干净
         if paths.SYSPROXY_BACKUP.exists():
             try:
-                sysproxy.backup_restore(paths.SYSPROXY_BACKUP)
+                sysproxy.backup_restore(paths.SYSPROXY_BACKUP, f"127.0.0.1:{self.settings['mixed_port']}")
                 log.info('已恢复上次残留的系统代理设置')
             except Exception as e:
                 log.warning('恢复系统代理失败: %s', e)
@@ -1299,19 +1325,12 @@ class Backend:
 
     def get_connections(self):
         with self._lock:
-            closed = list(self._closed_conns)
-        if not self.core_alive:
-            return {'connections': [], 'closed': closed, 'downloadTotal': 0, 'uploadTotal': 0}
-        try:
-            c = self._api('GET', '/connections', timeout=1.5)
             return {
-                'connections': c.get('connections') or [],
-                'closed': closed,
-                'downloadTotal': int(c.get('downloadTotal') or 0),
-                'uploadTotal': int(c.get('uploadTotal') or 0),
+                'connections': list(self._active_conns_map.values()) if self.core_alive else [],
+                'closed': list(self._closed_conns),
+                'downloadTotal': self.traffic['down'] if self.core_alive else 0,
+                'uploadTotal': self.traffic['up'] if self.core_alive else 0,
             }
-        except Exception:
-            return {'connections': [], 'closed': closed, 'downloadTotal': 0, 'uploadTotal': 0}
 
     def clear_closed_connections(self):
         with self._lock:
@@ -1793,11 +1812,6 @@ class Backend:
                 if old:
                     self.reload_core()
                 return {'ok': False, 'error': err or '内核启动失败'}
-            if self.settings.get('system_proxy'):
-                try:
-                    sysproxy.enable('127.0.0.1', int(self.settings['mixed_port']), paths.SYSPROXY_BACKUP)
-                except Exception:
-                    pass
             return {'ok': True}
 
     def delete_profile(self, pid):

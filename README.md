@@ -4,12 +4,15 @@
 
 ## 下载
 
+**v0.1.1** 修复了内核首次重启失败后停止重试的问题。Windows 和 Android 共用连接采样结果，后台约每 10 秒更新一次流量统计。升级前请阅读[使用说明](dist/使用说明.md)。
+
 | 平台 | 安装包 | 说明 |
 |---|---|---|
+| Windows 便携版 (x64) | [ClashLite-Portable.zip](https://github.com/onepilipig/clash-lite/releases/latest/download/ClashLite-Portable.zip) | 完整解压后运行目录中的 ClashLite.exe，后续启动无需重复解压 |
 | Windows (x64) | [ClashLite.exe](https://github.com/onepilipig/clash-lite/releases/latest/download/ClashLite.exe) | 单文件绿色版，内置 mihomo 内核与离线 `Country.mmdb`（另支持 `onedir` 极速绿色目录版） |
 | Android (arm64-v8a) | [ClashLite-Android.apk](https://github.com/onepilipig/clash-lite/releases/latest/download/ClashLite-Android.apk) | 基于 VpnService（IPv4 + IPv6 TUN），首次开启需授权 VPN |
 
-以上链接始终指向最新 Release，全部版本见 [Releases](https://github.com/onepilipig/clash-lite/releases)。
+以上链接始终指向最新 Release，可用 [SHA256SUMS.txt](https://github.com/onepilipig/clash-lite/releases/latest/download/SHA256SUMS.txt) 核对文件。全部版本见 [Releases](https://github.com/onepilipig/clash-lite/releases)。
 
 ## 功能特性
 

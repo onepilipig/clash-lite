@@ -4,6 +4,8 @@ data/
 # 发布二进制（exe / apk / 绿色目录不入库，文档保留）
 /dist/*.exe
 /dist/*.apk
+/dist/ClashLite-Portable.zip
+/dist/SHA256SUMS.txt
 /dist/ClashLite-Portable/
 
 # 签名密钥文件切勿提交

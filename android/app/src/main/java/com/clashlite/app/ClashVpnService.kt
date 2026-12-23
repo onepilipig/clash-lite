@@ -226,10 +226,8 @@ class ClashVpnService : VpnService() {
         dupFd = -1
         cleanupTun()
         running = false
-        if (oldDup >= 3) {
-            Core.releaseOldTunFd(oldDup)
-        }
         startVpn()
+        if (!running && oldDup >= 3) Core.onVpnStopped(oldDup)
     }
 
     private fun startVpn() {
@@ -286,7 +284,7 @@ class ClashVpnService : VpnService() {
             Log.i(TAG, "VPN 已停止")
             Core.onVpnStopped(fdToRelease)
         } else if (fdToRelease >= 3) {
-            Core.releaseOldTunFd(fdToRelease)
+            Core.onVpnStopped(fdToRelease)
         }
         requestTileSync()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -308,7 +306,7 @@ class ClashVpnService : VpnService() {
         if (wasRunning) {
             Core.onVpnStopped(fdToRelease)
         } else if (fdToRelease >= 3) {
-            Core.releaseOldTunFd(fdToRelease)
+            Core.onVpnStopped(fdToRelease)
         }
         requestTileSync()
         stopForeground(STOP_FOREGROUND_REMOVE)

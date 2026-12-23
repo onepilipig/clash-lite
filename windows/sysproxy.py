@@ -33,7 +33,7 @@ def _read(name):
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, INET_KEY) as k:
             v, t = winreg.QueryValueEx(k, name)
             return [v, t]
-    except OSError:
+    except FileNotFoundError:
         return None
 
 
@@ -46,7 +46,7 @@ def _delete(name):
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, INET_KEY, 0, winreg.KEY_SET_VALUE) as k:
             winreg.DeleteValue(k, name)
-    except OSError:
+    except FileNotFoundError:
         pass
 
 
@@ -56,55 +56,62 @@ def current():
     return {'enabled': bool(en and en[0]), 'server': srv[0] if srv else ''}
 
 
-def _backup_save(path: Path):
-    # 只在不存在时保存，保证备份始终是“我们改动之前”的原始值
-    if path.exists():
-        return
-    snap = {n: _read(n) for n in _PROXY_VALUES}
-    path.write_text(json.dumps(snap), encoding='utf-8')
+def _snapshot(path):
+    snap = json.loads(path.read_text(encoding='utf-8'))
+    if not isinstance(snap, dict) or not all(n in snap for n in _PROXY_VALUES):
+        raise ValueError('代理备份不完整')
+    return snap
 
 
-def backup_restore(path: Path):
+def _owned(snap, legacy_server=None):
+    server = snap.get('managed', legacy_server)
+    return bool(server and _read('ProxyServer') == [server, winreg.REG_SZ]
+                and _read('ProxyEnable') == [1, winreg.REG_DWORD])
+
+
+def backup_restore(path: Path, legacy_server=None):
     if not path.exists():
         return
-    try:
-        snap = json.loads(path.read_text(encoding='utf-8'))
-    except Exception:
-        snap = None
-    if isinstance(snap, dict):
-        for n in _PROXY_VALUES:
-            v = snap.get(n)
-            if v is None:
+    snap = _snapshot(path)
+    server = snap.get('managed', legacy_server)
+    if server and _read('ProxyServer') == [server, winreg.REG_SZ]:
+        # 先恢复开关，最后恢复地址。中途失败仍可凭地址重试。
+        for n in ('ProxyEnable', 'ProxyOverride', 'ProxyServer'):
+            if n == 'ProxyEnable' and _read(n) != [1, winreg.REG_DWORD]:
+                continue
+            if n == 'ProxyOverride' and _read(n) != [BYPASS, winreg.REG_SZ]:
+                continue
+            if snap[n] is None:
                 _delete(n)
             else:
-                try:
-                    _write(n, v[0], v[1])
-                except OSError:
-                    pass
+                _write(n, *snap[n])
+        _notify()
+    path.unlink()
+
+
+def enable(host: str, port: int, backup_path: Path, *, reapply=False):
+    snap = _snapshot(backup_path) if backup_path.exists() else None
+    if not snap or not _owned(snap):
+        if reapply:
+            return False
+        snap = {n: _read(n) for n in _PROXY_VALUES}
+    snap['managed'] = f'{host}:{port}'
+    tmp = backup_path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(snap), encoding='utf-8')
+    tmp.replace(backup_path)
     try:
-        path.unlink()
+        _write('ProxyServer', snap['managed'], winreg.REG_SZ)
+        _write('ProxyEnable', 1, winreg.REG_DWORD)
+        _write('ProxyOverride', BYPASS, winreg.REG_SZ)
     except OSError:
-        pass
+        backup_restore(backup_path)
+        raise
     _notify()
-
-
-def enable(host: str, port: int, backup_path: Path):
-    _backup_save(backup_path)
-    _write('ProxyEnable', 1, winreg.REG_DWORD)
-    _write('ProxyServer', f'{host}:{port}', winreg.REG_SZ)
-    _write('ProxyOverride', BYPASS, winreg.REG_SZ)
-    _notify()
+    return True
 
 
 def disable(backup_path: Path):
-    if backup_path.exists():
-        backup_restore(backup_path)
-    else:
-        try:
-            _write('ProxyEnable', 0, winreg.REG_DWORD)
-        except OSError:
-            pass
-        _notify()
+    backup_restore(backup_path)
 
 
 def set_autostart(on: bool, command: str) -> bool:

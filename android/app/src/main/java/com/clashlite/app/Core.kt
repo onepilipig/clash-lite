@@ -28,6 +28,7 @@ import java.net.URLEncoder
 import java.security.SecureRandom
 import java.util.LinkedHashMap
 import java.util.UUID
+import android.os.SystemClock.elapsedRealtime
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -127,7 +128,7 @@ object Core {
     @Volatile
     private var tunFd = -1
     @Volatile
-    private var uiVisible = true
+    private var uiVisible = false
     private var proxiesRaw = JSONObject()
     @Volatile
     private var snapGroups = JSONArray()
@@ -143,8 +144,10 @@ object Core {
     private var lastTick = 0L
     private var lastProxiesRefresh = 0L
     private var coreStartedAt = 0L
-    private var crashCount = 0
-    private var nextRestartAt = 0L
+    private val retries = RestartPolicy()
+    private var lastSample = -10000L
+    private var logCheck = 0L
+    private val vpnEvents = Executors.newSingleThreadExecutor()
     private var lastAutoCheck = 0L
     private val samplerStarted = AtomicBoolean(false)
 
@@ -190,6 +193,7 @@ object Core {
 
     // ---------------- init / persistence ----------------
 
+    @Synchronized
     fun init(ctx: Context) {
         if (!initialized.compareAndSet(false, true)) return
         appContext = ctx.applicationContext
@@ -320,6 +324,13 @@ object Core {
     }
 
     fun hasActiveProfile(): Boolean = synchronized(lock) { activeItem() != null }
+
+    private fun failVpn() {
+        stopVpnDirect()
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            android.widget.Toast.makeText(appContext, "代理内核启动失败，正在断开 VPN", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
 
     fun stopVpnDirect() {
         if (!initialized.get()) return
@@ -1057,6 +1068,8 @@ object Core {
     private fun stopCoreProc() {
         val pid = corePid
         corePid = 0
+        activeConnsMap.clear()
+        lastSample = -10000L
         coreAlive = false
         coreHasTun = false
         if (pid > 0) {
@@ -1122,11 +1135,7 @@ object Core {
         copyGeodata()
         val cfgFile = File(runtimeDir, "config.yaml")
         val logFile = File(logsDir, "core.log")
-        if (logFile.length() > 5 * 1024 * 1024) {
-            val bak = File(logsDir, "core.log.1")
-            bak.delete()
-            logFile.renameTo(bak)
-        }
+        runCatching { rotateLog(logFile) }.onFailure { Log.w(TAG, "日志轮转失败", it) }
         val argv = arrayOf(bin.absolutePath, "-d", runtimeDir.absolutePath, "-f", cfgFile.absolutePath)
         val pid = try {
             Native.launchCore(if (hasTunFd()) tunFd else -1, bin.absolutePath, runtimeDir.absolutePath, argv, logFile.absolutePath)
@@ -1159,7 +1168,7 @@ object Core {
         coreAlive = true
         wantCore = true
         coreHasTun = hasTunFd()
-        coreStartedAt = System.currentTimeMillis()
+        coreStartedAt = elapsedRealtime()
         lastUp = -1
         lastDown = -1
         lastTick = 0
@@ -1192,8 +1201,7 @@ object Core {
 
     fun restartCore(): JSONObject {
         synchronized(lock) {
-            crashCount = 0
-            nextRestartAt = 0L
+            retries.reset()
             val err = startCoreLocked()
             return if (err == null) JSONObject().put("ok", true)
             else JSONObject().put("ok", false).put("error", err)
@@ -1218,34 +1226,39 @@ object Core {
     }
 
     private fun tick() {
-        val now = System.currentTimeMillis()
+        val now = elapsedRealtime()
         val needProxies: Boolean
+        val pid: Int
         synchronized(lock) {
-            val pid = corePid
-            if (wantCore && pid > 0 && Native.isAlive(pid) == 0) {
-                coreAlive = false
-                if (now - coreStartedAt > 60_000L) crashCount = 0
-                if (crashCount >= 5) {
-                    Log.e(TAG, "内核连续崩溃 $crashCount 次，已暂停自动重启")
-                    wantCore = false
-                    return
-                }
-                if (now < nextRestartAt) return
-                val delayMs = minOf(30_000L, 1500L shl crashCount)
-                crashCount++
-                nextRestartAt = now + delayMs
-                Log.w(TAG, "内核异常退出，第 $crashCount 次自动重启")
-                val err = startCoreLocked()
-                if (err != null) Log.e(TAG, "内核自动重启失败: $err")
+            pid = corePid
+            if (!wantCore) {
+                if (vpnActive && !coreAlive) stopVpnDirect()
                 return
             }
-            val running = wantCore && pid > 0 && Native.isAlive(pid) != 0 && coreAlive
-            if (!running) {
+            if (pid <= 0 || Native.isAlive(pid) == 0) {
                 coreAlive = false
                 resetRuntimeStats()
+                if (retries.ready(now)) {
+                    val err = try {
+                        startCoreLocked()
+                    } catch (e: Exception) {
+                        e.toString()
+                    }
+                    retries.attempted(elapsedRealtime())
+                    if (err == null) return
+                    Log.e(TAG, "内核自动重启失败: $err")
+                    wantCore = true
+                }
+                if (retries.exhausted) {
+                    wantCore = false
+                    if (vpnActive) failVpn()
+                }
                 return
             }
-            needProxies = (now - lastProxiesRefresh) >= 10_000L
+            if (now - coreStartedAt >= 60000L) retries.reset()
+            if (!uiVisible && now - lastSample < 10000L) return
+            lastSample = now
+            needProxies = uiVisible && System.currentTimeMillis() - lastProxiesRefresh >= 10000L
         }
 
         // 网络请求在锁外执行，避免阻塞 getState() 与 UI 桥接调用
@@ -1271,7 +1284,7 @@ object Core {
         }
 
         synchronized(lock) {
-            if (!coreAlive) return
+            if (!coreAlive || pid != corePid) return
             // 追踪已关闭的历史连接（最多保留 100 条）
             val curMap = LinkedHashMap<String, JSONObject>()
             for (i in 0 until conns.length()) {
@@ -1309,7 +1322,6 @@ object Core {
             traffic.put("up", up).put("down", down).put("up_rate", ur).put("down_rate", dr)
             pts.addLast(listOf(Math.round(ur).toInt(), Math.round(dr).toInt()))
             while (pts.size > 60) pts.removeFirst()
-            if (nowT - coreStartedAt > 60_000L) crashCount = 0
         }
 
         if (needProxies) refreshProxies()
@@ -1331,11 +1343,13 @@ object Core {
         val ivHours = item.optInt("update_interval", 0)
         val intervalSec = if (ivHours > 0) ivHours * 3600L else AUTO_UPDATE_INTERVAL
         if (now / 1000.0 - item.optDouble("updated_at", 0.0) < intervalSec) return
-        try {
-            updateProfile(pid = item.optString("id"))
-        } catch (e: Exception) {
-            Log.w(TAG, "自动更新订阅失败: ${e.message}")
-        }
+        Thread({
+            try {
+                updateProfile(pid = item.optString("id"))
+            } catch (e: Exception) {
+                Log.w(TAG, "自动更新订阅失败: ${e.message}")
+            }
+        }, "auto-update").start()
     }
 
     private fun startSampler() {
@@ -1345,11 +1359,15 @@ object Core {
                 val t0 = System.currentTimeMillis()
                 try {
                     tick()
+                    if (elapsedRealtime() >= logCheck) {
+                        logCheck = elapsedRealtime() + 15000L
+                        rotateLog(File(logsDir, "core.log"))
+                    }
                 } catch (e: Exception) {
                     Log.d(TAG, "sampler 异常: ${e.message}")
                 }
                 val spent = System.currentTimeMillis() - t0
-                val interval = if (uiVisible) 1000L else 3000L
+                val interval = if (uiVisible || !coreAlive) 1000L else 2000L
                 try {
                     Thread.sleep(maxOf(200L, interval - spent))
                 } catch (_: InterruptedException) {
@@ -1361,7 +1379,6 @@ object Core {
     }
 
     fun startup() {
-        copyGeodata()
         synchronized(lock) {
             if (activeItem() != null && !coreAlive) {
                 val err = startCoreLocked()
@@ -1373,21 +1390,9 @@ object Core {
 
     // ---------------- VPN hooks (FD 生命周期全程受 lock 保护，消除快速开关竞态) ----------------
 
-    fun releaseOldTunFd(fd: Int) {
-        if (fd < 3) return
-        Thread({
-            synchronized(lock) {
-                if (tunFd == fd) tunFd = -1
-            }
-            try {
-                Native.closeFd(fd)
-            } catch (_: Exception) {
-            }
-        }, "vpn-fd-close").start()
-    }
-
     fun onVpnEstablished(fd: Int) {
-        Thread({
+        startSampler()
+        vpnEvents.execute {
             var oldToClose = -1
             synchronized(lock) {
                 if (tunFd >= 3 && tunFd != fd) {
@@ -1395,9 +1400,11 @@ object Core {
                 }
                 vpnActive = true
                 tunFd = fd
-                if (activeItem() != null) {
-                    val err = startCoreLocked()
-                    if (err != null) Log.e(TAG, "VPN 启动后内核切换 TUN 失败: $err")
+                retries.reset()
+                val err = try { startCoreLocked() } catch (e: Exception) { e.toString() }
+                if (err != null) {
+                    Log.e(TAG, "VPN 启动后内核切换 TUN 失败: $err")
+                    failVpn()
                 }
             }
             if (oldToClose >= 3) {
@@ -1406,11 +1413,11 @@ object Core {
                 } catch (_: Exception) {
                 }
             }
-        }, "vpn-core-up").start()
+        }
     }
 
     fun onVpnStopped(fdToClose: Int = -1) {
-        Thread({
+        vpnEvents.execute {
             var closeFd = -1
             synchronized(lock) {
                 // 仅当未建立更新的 VPN 会话时才切回无 TUN 模式并关闭对应 fd
@@ -1418,8 +1425,9 @@ object Core {
                     vpnActive = false
                     closeFd = if (fdToClose >= 3) fdToClose else tunFd
                     tunFd = -1
+                    retries.reset()
                     if (activeItem() != null) {
-                        val err = startCoreLocked()
+                        val err = try { startCoreLocked() } catch (e: Exception) { e.toString() }
                         if (err != null) Log.e(TAG, "VPN 关闭后内核恢复失败: $err")
                     }
                 } else if (fdToClose >= 3) {
@@ -1432,7 +1440,7 @@ object Core {
                 } catch (_: Exception) {
                 }
             }
-        }, "vpn-core-down").start()
+        }
     }
 
     private fun refreshVpnNotification() {
@@ -1735,24 +1743,12 @@ object Core {
         }
     }
 
-    fun getConnections(): JSONObject {
-        val closedArr = JSONArray()
-        synchronized(lock) {
-            for (c in closedConns) closedArr.put(c)
-        }
-        if (!coreAlive) {
-            return JSONObject().put("connections", JSONArray()).put("closed", closedArr).put("downloadTotal", 0).put("uploadTotal", 0)
-        }
-        return try {
-            val r = api("GET", "/connections", null, 2000)
-            JSONObject()
-                .put("connections", r.optJSONArray("connections") ?: JSONArray())
-                .put("closed", closedArr)
-                .put("downloadTotal", r.optLong("downloadTotal", 0))
-                .put("uploadTotal", r.optLong("uploadTotal", 0))
-        } catch (_: Exception) {
-            JSONObject().put("connections", JSONArray()).put("closed", closedArr).put("downloadTotal", 0).put("uploadTotal", 0)
-        }
+    fun getConnections(): JSONObject = synchronized(lock) {
+        JSONObject()
+            .put("connections", if (coreAlive) JSONArray(activeConnsMap.values) else JSONArray())
+            .put("closed", JSONArray(closedConns))
+            .put("downloadTotal", if (coreAlive) traffic.optLong("down") else 0L)
+            .put("uploadTotal", if (coreAlive) traffic.optLong("up") else 0L)
     }
 
     fun clearClosedConnections(): JSONObject {

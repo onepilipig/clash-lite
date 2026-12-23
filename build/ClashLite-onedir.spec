@@ -11,7 +11,7 @@ datas = [
     ('../android/app/src/main/assets/Country.mmdb', 'assets'),
 ]
 binaries = []
-hiddenimports = ['webview.platforms.winforms', 'webview.platforms.edgechromium', 'pystray._win32', 'PIL._tkinter_finder']
+hiddenimports = ['webview.platforms.winforms', 'webview.platforms.edgechromium', 'pystray._win32']
 tmp_ret = collect_all('webview')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('clr_loader')
@@ -29,7 +29,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=['tkinter', 'PIL.ImageTk'],
     noarchive=False,
     optimize=0,
 )

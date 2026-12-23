@@ -305,12 +305,15 @@ def main():
     log.info('启动 Clash Lite %s (frozen=%s, python=%s)', paths.APP_VERSION, paths.is_frozen(), sys.version.split()[0])
 
     backend = Backend()
-    backend.startup()
+    # 在主线程加载 WebView 的同时准备内核。
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        startup = pool.submit(backend.startup)
+        import webview
+        startup.result()
 
     if sub_url:
         threading.Thread(target=lambda: backend.import_profile_url(sub_url, sub_name or ''), daemon=True).start()
-
-    import webview
 
     hidden = bool(backend.settings.get('start_hidden')) and '--show' not in sys.argv and not sub_url
     if hidden:
