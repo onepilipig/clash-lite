@@ -133,7 +133,7 @@ input { font-family: inherit; outline: none; }
 .cmd-l { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .cmd-l h3 { margin: 0; font-size: 15px; font-weight: 800; white-space: nowrap; }
 .cmd-r { display: flex; align-items: center; gap: 10px; }
-.chips { display: flex; gap: 8px; flex-wrap: wrap; }
+.chips { display: flex; gap: 8px; flex-wrap: wrap; flex: none; }
 .chip { display: inline-flex; align-items: center; gap: 7px; padding: 7px 13px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); color: var(--text-2); font-size: 12.5px; font-weight: 700; white-space: nowrap; cursor: pointer; }
 .chip small { font-weight: 500; color: var(--text-3); font-size: 11px; }
 .chip.on { background: var(--accent-soft); border-color: transparent; color: var(--accent); }
@@ -182,6 +182,7 @@ table.tbl { width: 100%; border-collapse: collapse; }
 .rule-row .payload { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .rule-row .arrow { color: var(--text-3); flex: none; display: inline-flex; }
 .rule-row .arrow svg { width: 13px; height: 13px; }
+.rule-more { padding: 12px; text-align: center; color: var(--text-3); font-size: 12px; }
 
 /* ===== subscriptions ===== */
 .subs-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }

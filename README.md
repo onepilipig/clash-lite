@@ -2,12 +2,22 @@
 
 自研轻量 Clash 客户端，Windows 与 Android 共用同一套界面（「云白」风格），代理内核为本地编译的开源 [mihomo](https://github.com/MetaCubeX/mihomo) v1.19.35。
 
+## 下载
+
+| 平台 | 安装包 | 说明 |
+|---|---|---|
+| Windows (x64) | [ClashLite.exe](https://github.com/onepilipig/clash-lite/releases/latest/download/ClashLite.exe) | 单文件绿色版，内置 mihomo 内核 |
+| Android (arm64-v8a) | [ClashLite-Android.apk](https://github.com/onepilipig/clash-lite/releases/latest/download/ClashLite-Android.apk) | 基于 VpnService，首次开启需授权 VPN |
+
+以上链接始终指向最新 Release（当前为 [v0.1.0](https://github.com/onepilipig/clash-lite/releases/tag/v0.1.0)），全部版本见 [Releases](https://github.com/onepilipig/clash-lite/releases)。
+
 ## 功能特性
 
 - 6 个页面：概览、节点、订阅、连接、规则、设置
 - 订阅管理：链接导入 / 本地 `.yaml` 导入、更新、备注、多订阅切换、每 24 小时自动更新；Windows 首次启动自动识别 Clash for Windows 已有订阅
 - 节点测速、分组切换、规则 / 全局 / 直连模式切换
-- 连接查看与一键关闭、规则查看与搜索（规则类型中文显示）
+- 连接查看与一键关闭、规则查看与搜索（规则类型中文显示、按去向筛选与计数）
+- 极简规则：一键忽略订阅自带的数百条分流规则，仅保留内网 / 国内直连，其余流量走代理
 - Windows：`pywebview` 桌面壳 + 系统代理（退出自动恢复）+ 托盘最小化 + 开机自启
 - Android：Kotlin `WebView` + `VpnService`（TUN 接管全局流量，DNS fake-ip）+ 前台服务常驻通知（可一键断开）
 
