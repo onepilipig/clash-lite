@@ -6,7 +6,14 @@ if (!$Source) { $Source = "$root/core-build/src/github.com/metacubex/mihomo@$Ver
 $src = (Resolve-Path $Source).Path
 $overlay = Join-Path $root 'build/work/lite-overlay.json'
 New-Item -ItemType Directory -Force "$root/build/work", "$root/core/win" | Out-Null
-$map = @{ Replace = @{ "$src/zzz_lite_windows.go" = "$PSScriptRoot/clashlite_windows.go" } }
+$entry = Join-Path $root 'build/work/lite-main.go'
+$main = [IO.File]::ReadAllText((Join-Path $src 'main.go'))
+if (!$main.Contains('func main() {')) { throw 'Unexpected upstream main.go' }
+[IO.File]::WriteAllText($entry, $main.Replace('func main() {', "func main() {`n`trunLiteCommand()"))
+$map = @{ Replace = @{
+    "$src/main.go" = $entry
+    "$src/zzz_lite_windows.go" = "$PSScriptRoot/clashlite_windows.go"
+} }
 [IO.File]::WriteAllText($overlay, ($map | ConvertTo-Json))
 Push-Location $src
 try {

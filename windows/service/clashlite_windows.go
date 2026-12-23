@@ -21,7 +21,9 @@ import (
 
 const serviceName = "ClashLiteTun"
 
-func init() {
+// Windows dispatches ServiceMain on a new OS thread. Its Go callback waits
+// for package initialization to finish, so svc.Run must run from main.
+func runLiteCommand() {
 	if len(os.Args) < 2 {
 		return
 	}
