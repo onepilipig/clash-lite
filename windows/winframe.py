@@ -6,7 +6,9 @@ from ctypes import wintypes
 
 log = logging.getLogger('clashlite')
 
-user32 = ctypes.windll.user32
+# Keep our strict SetWindowPos signature private. pywebview passes None for
+# ignored dimensions via the shared ctypes.windll.user32 function.
+user32 = ctypes.WinDLL('user32')
 user32.SetWindowLongPtrW.restype = ctypes.c_void_p
 user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
 user32.GetWindowLongPtrW.restype = ctypes.c_void_p

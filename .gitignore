@@ -1,5 +1,8 @@
 # 本地运行数据（订阅配置、日志、缓存，切勿提交）；不带斜杠匹配任意层级的 data 目录（含 dist/data）
 data/
+# 本地导出的订阅可能含 WireGuard 私钥
+/dist/**/*.yaml
+/dist/**/*.yml
 
 # 发布二进制（exe / apk / 绿色目录不入库，文档保留）
 /dist/*.exe

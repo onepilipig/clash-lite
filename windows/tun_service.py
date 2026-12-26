@@ -81,19 +81,46 @@ def stop():
         _wait(h, STOPPED)
 
 
+class _IfRow(c.Structure):
+    """MIB_IF_ROW2 (netioapi.h). Keep the full output buffer, including counters."""
+    _fields_ = [
+        ('luid', c.c_uint64), ('index', w.DWORD), ('guid', c.c_byte * 16),
+        ('alias', w.WCHAR * 257), ('description', w.WCHAR * 257),
+        ('address_length', w.DWORD), ('addresses', c.c_byte * 64),
+        ('mtu', w.DWORD), ('kind', w.DWORD), ('tunnel', w.DWORD),
+        ('media_and_access', w.DWORD * 4), ('flags', w.BYTE),
+        ('oper_status', w.DWORD), ('admin_status', w.DWORD), ('media_state', w.DWORD),
+        ('network_guid', c.c_byte * 16), ('connection_type', w.DWORD),
+        ('speeds_and_counters', c.c_uint64 * 20),
+    ]
+
+
+def _interface_row(index):
+    row = _IfRow(index=index)
+    err = c.windll.iphlpapi.GetIfEntry2(c.byref(row))
+    if err:
+        raise c.WinError(err)
+    return row
+
+
+def _best_interface():
+    # GetBestInterface only consults the local routing table.
+    index = w.DWORD()
+    err = c.windll.iphlpapi.GetBestInterface(0x01010101, c.byref(index))
+    if err:
+        raise c.WinError(err)
+    return _interface_row(index.value)
+
+
 def interface():
-    # Resolve the physical egress before the virtual adapter installs routes.
-    api = c.windll.iphlpapi
-    index, luid, alias = w.DWORD(), c.c_ulonglong(), c.create_unicode_buffer(257)
-    for rc in (lambda: api.GetBestInterface(0x01010101, c.byref(index)),
-               lambda: api.ConvertInterfaceIndexToLuid(index, c.byref(luid)),
-               lambda: api.ConvertInterfaceLuidToAlias(c.byref(luid), alias, len(alias))):
-        err = rc()
-        if err:
-            raise c.WinError(err)
-    if not alias.value or alias.value == NAME:
-        raise OSError('找不到可用的出口网卡')
-    return alias.value
+    # Do not silently bypass another VPN via a lower-priority adapter.
+    row = _best_interface()
+    if not row.alias or row.oper_status != 1:
+        raise OSError('找不到已连接的出口网卡')
+    # HardwareInterface is bit 0. Also reject software loopback and tunnels.
+    if row.alias == NAME or not row.flags & 1 or row.kind in (24, 131) or row.tunnel:
+        raise OSError(f'当前出口为虚拟网卡 {row.alias}，请检查其他 VPN 或 TUN 后重试')
+    return row.alias
 
 
 def _revision(path):

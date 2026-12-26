@@ -74,13 +74,13 @@ function regionOf(name) {
   return '··';
 }
 
-/* delay: null = 未测速, 0 = 超时, >0 = 毫秒 */
+/* delay: null = 未测速, 0 = 探测失败, >0 = 毫秒 */
 function latBadge(delay, pending, testName) {
   const attr = testName ? ' data-test-node="' + esc(testName) + '" title="点击单独测速"' : '';
   const extra = testName ? ' clickable' : '';
   if (pending) return '<span class="lat none">测速中</span>';
   if (delay === null || delay === undefined) return '<span class="lat none' + extra + '"' + attr + '>未测速</span>';
-  if (delay === 0) return '<span class="lat bad' + extra + '"' + attr + '>超时</span>';
+  if (delay === 0) return '<span class="lat bad' + extra + '"' + attr + '>失败</span>';
   const cls = delay < 100 ? 'ok' : (delay < 200 ? 'warn' : 'bad');
   return '<span class="lat ' + cls + extra + '"' + attr + '>' + Math.round(delay) + ' ms</span>';
 }
@@ -630,7 +630,7 @@ function paintNodesShell() {
           '<option value="delay"' + (S.nodeSort === 'delay' ? ' selected' : '') + '>按延迟升序</option>' +
           '<option value="name"' + (S.nodeSort === 'name' ? ' selected' : '') + '>按名称排序</option>' +
         '</select>' +
-        '<button class="btn sm' + (S.hideTimeout ? ' on' : '') + '" id="hideTimeoutBtn" title="隐藏测速超时的节点">隐藏超时</button>' +
+        '<button class="btn sm' + (S.hideTimeout ? ' on' : '') + '" id="hideTimeoutBtn" title="隐藏测速失败的节点">隐藏失败</button>' +
         '<button class="btn primary' + (testing ? ' spin' : '') + '" id="testBtn"' + (testing ? ' disabled' : '') + '>' + I.refresh + (testing ? '测速中…' : '测速') + '</button>' +
       '</div>' +
     '</div>' +
@@ -770,7 +770,7 @@ async function testSingleNode(name, quiet = false) {
   try {
     const r = await Bridge.call('test_node_delay', name);
     if (!quiet && r && !r.ok) toast(r.error || '测速失败', true);
-    if (!quiet && r && r.ok && !r.delay) toast('测速仍超时，可换节点或稍后重试', true);
+    if (!quiet && r && r.ok && !r.delay) toast(r.reason || '测速失败，可换节点或稍后重试', true);
     await loadProxies();
   } catch (e) {
     if (!quiet) toast(e.message || String(e), true);
@@ -792,7 +792,7 @@ async function testGroup(name) {
       toast(r.error || '测速失败', true);
     } else {
       await loadProxies();
-      toast('测速完成');
+      toast(r?.failed ? '测速完成，' + r.failed + ' 个节点探测失败' : '测速完成', !!r?.failed);
     }
   } catch (e) {
     toast(e && e.message ? e.message : String(e), true);
@@ -1700,6 +1700,8 @@ async function refreshState() {
     paintSide();
     if (S.page === 'overview') paintOverview();
     if (S.page === 'settings' && document.getElementById('restartCore')) {
+      const sys = document.getElementById('swSys');
+      if (sys && !IS_AND) sys.classList.toggle('on', !!st.system_proxy);
       const tun = document.getElementById('swTun');
       if (tun && !tun.disabled && tun.classList.contains('on') !== !!st.settings.tun_mode) {
         paintSettings(document.getElementById('content'));
@@ -1743,6 +1745,7 @@ async function boot() {
   document.querySelectorAll('#nav .nav-item').forEach(b => b.classList.toggle('active', b.getAttribute('data-nav') === 'overview'));
   await refreshState();
   await loadProxies();
+  if (S.state?.tun_warning) toast(S.state.tun_warning, true);
   const initPage = Q.get('page');
   navigate(PAGES[initPage] ? initPage : 'overview');
   startLive();

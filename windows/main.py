@@ -205,7 +205,7 @@ class Tray:
 
     def _toggle_proxy(self, icon=None, item=None):
         try:
-            self.backend.set_system_proxy(not self.backend.settings.get('system_proxy'))
+            self.backend.set_system_proxy(not self.backend.system_proxy_active())
         except Exception as e:
             log.warning('托盘切换系统代理失败: %s', e)
 
@@ -234,7 +234,7 @@ class Tray:
             return 'off', 'Clash Lite · 内核未运行'
         mode_zh = {'rule': '规则', 'global': '全局', 'direct': '直连'}.get(self.backend.settings.get('mode', 'rule'), '规则')
         tun = bool(self.backend.settings.get('tun_mode'))
-        sys_on = bool(self.backend.settings.get('system_proxy'))
+        sys_on = self.backend.system_proxy_active()
         if tun:
             return 'tun', f'Clash Lite · TUN ({mode_zh})'
         if sys_on:
@@ -283,7 +283,7 @@ class Tray:
             menu = pystray.Menu(
                 pystray.MenuItem('显示主界面', self._show, default=True),
                 pystray.MenuItem('系统代理', self._toggle_proxy,
-                                 checked=lambda item: bool(self.backend.settings.get('system_proxy'))),
+                                 checked=lambda item: self.backend.system_proxy_active()),
                 pystray.MenuItem('代理模式', mode_menu),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem('退出 Clash Lite', self._quit),

@@ -2,6 +2,15 @@
 
 自研轻量 Clash 客户端，Windows 与 Android 共用同一套界面（支持浅色「云白」、深色「夜蓝」与跟随系统主题），代理内核为本地编译的开源 [mihomo](https://github.com/MetaCubeX/mihomo) v1.19.35。
 
+## Windows v0.1.4 源码变更
+
+- 开启 TUN 前检查 Windows 当前 IPv4 出口。出口为虚拟网卡时提示冲突，保留其他客户端的网络设置。启动时若 TUN 失败，本次不会自动接管系统代理。
+- 概览、设置与托盘依据 Windows 实际代理地址和开关显示 Clash Lite 的接管状态。
+- 单节点和批量测速校验测速站响应，失败节点尝试备用地址。修复窗口拖动时的 Win32 参数冲突。
+- Git 默认忽略 `dist` 下的 YAML 配置。分享文件前请另行检查私钥和订阅地址。
+
+在项目根目录运行 `python -B windows/tools/test_runtime.py`。测试使用临时数据、回环端口和模拟的系统代理与服务操作。
+
 ## 下载
 
 **Windows v0.1.3** 启动时自动检查已安装的 TUN 服务。服务有新版时，确认一次管理员授权即可[原地升级](dist/使用说明.md#更新已安装的-windows-服务)，无需卸载重装。Android 主应用仍为 v0.1.2。

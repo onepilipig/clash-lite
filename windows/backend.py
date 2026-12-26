@@ -58,7 +58,9 @@ ALLOWED_SETTINGS = {
 MODES = ('rule', 'global', 'direct')
 THEMES = ('light', 'dark', 'system')
 GROUP_TYPES = ('Selector', 'URLTest', 'Fallback', 'LoadBalance', 'Relay', 'Compatible', 'Pass')
-DELAY_URL = 'http://www.gstatic.com/generate_204'
+DELAY_URL = 'https://www.gstatic.com/generate_204'
+BACKUP_DELAY_URL = 'https://www.cloudflare.com/cdn-cgi/trace'
+PROBE_STATUS = {DELAY_URL: 204, BACKUP_DELAY_URL: 200}
 AUTO_UPDATE_INTERVAL = 24 * 3600
 
 GEODATA_SOURCES = (
@@ -137,6 +139,12 @@ def _last_delay(proxy_obj):
     if not hist:
         return None
     last = hist[-1] or {}
+    # mihomo records HTTP mismatches as successful transport in history,
+    # but as zero in the per-URL history for the same probe.
+    for url in PROBE_STATUS:
+        extra = ((proxy_obj.get('extra') or {}).get(url) or {}).get('history')
+        if extra and last.get('time') and extra[-1].get('time') == last['time']:
+            return int(extra[-1].get('delay') or 0)
     d = last.get('delay')
     return int(d) if d is not None else None
 
@@ -497,6 +505,8 @@ class Backend:
     def __init__(self):
         self._service_versions = (0, 0)
         self._core_update_lock = threading.Lock()
+        self._tun_warning = ''
+        self._route_error = ''
         self._relay_if = None
         self._relay_active = False
         self._window = None
@@ -918,7 +928,7 @@ class Backend:
                         ok, err = self._launch_core(core_update.binary(tag))
                         if ok and self.core_version == tag:
                             return True, ''
-                        if not ok and self._relay_if:
+                        if not ok and (self._relay_if or self._route_error):
                             return False, err
                 except Exception as e:
                     log.warning('独立内核不可用: %s', e)
@@ -931,16 +941,20 @@ class Backend:
         with self._lock:
             self._stop_core_proc()
             self._want_core = False
+            self._route_error = ''
             if not exe.exists():
                 return False, '缺少内核文件 mihomo.exe'
-            if self.settings.get('tun_mode') and not _is_admin():
-                if tun_service.status() == tun_service.STOPPED:
-                    try:
-                        self._relay_if = tun_service.interface()
-                    except OSError as e:
-                        return False, f'无法选择出口网卡：{e}'
-                else:
-                    return False, 'TUN 服务未就绪，请检查服务状态'
+            if self.settings.get('tun_mode'):
+                try:
+                    outbound = tun_service.interface()
+                except OSError as e:
+                    self._route_error = f'无法选择出口网卡：{e}'
+                    return False, self._route_error
+                if not _is_admin():
+                    if tun_service.status() != tun_service.STOPPED:
+                        return False, 'TUN 服务未就绪，请检查服务状态'
+                    self._relay_if = outbound
+                self._tun_warning = ''
             self._ensure_controller_port()
             ok, err = self._build_runtime_config()
             if not ok:
@@ -1155,6 +1169,7 @@ class Backend:
             t0 = time.time()
             try:
                 self._tick()
+                self._notify_tray()  # Also catch external WinINet changes while hidden.
                 if time.monotonic() >= self._log_check:
                     self._log_check = time.monotonic() + 15
                     _rotate_log()
@@ -1203,13 +1218,16 @@ class Backend:
         if item:
             ok, err = self.start_core()
             if not ok and self.settings.get('tun_mode'):
+                # Do not expose raw core logs in the UI, or automatically
+                # take over WinINet while another tunnel owns the route.
+                self._tun_warning = self._route_error or 'TUN 启动失败，请检查日志'
                 log.warning('TUN 启动失败，切回普通模式: %s', err)
                 self.settings['tun_mode'] = False
                 self._save_settings()
                 ok, err = self.start_core()
             if not ok:
                 log.error('启动时内核启动失败: %s', err)
-            elif self.settings.get('auto_system_proxy'):
+            elif self.settings.get('auto_system_proxy') and not self._tun_warning:
                 r = self.set_system_proxy(True)
                 if r.get('ok'):
                     log.info('已按设置自动开启系统代理')
@@ -1270,10 +1288,11 @@ class Backend:
             'core_running': running,
             'core_version': self.core_version if running else '',
             'mode': mode,
-            'system_proxy': bool(st.get('system_proxy')),
+            'system_proxy': self.system_proxy_active(),
             'mixed_port': int(st.get('mixed_port', 7897)),
             'controller_port': int(st.get('controller_port', 9097)),
             'is_admin': _is_admin(),
+            'tun_warning': self._tun_warning,
             'tun_service': tun_service.status(),
             'app_version': paths.APP_VERSION,
             'service_version': self._service_versions[0],
@@ -1342,22 +1361,55 @@ class Backend:
         except Exception as e:
             return {'ok': False, 'error': f'切换失败: {e}'}
 
+    def _probe(self, kind, name, url):
+        q = urllib.parse.urlencode({'timeout': 3000, 'url': url, 'expected': PROBE_STATUS[url]})
+        path = f'/{kind}/{urllib.parse.quote(name, safe="")}/delay?{q}'
+        return self._api('GET', path, timeout=8 if kind == 'group' else 4.5)
+
     def _test_one(self, name, url=DELAY_URL):
-        try:
-            q = urllib.parse.urlencode({'timeout': 3000, 'url': url})
-            r = self._api('GET', f'/proxies/{urllib.parse.quote(name, safe="")}/delay?{q}', timeout=4.5)
-            d = r.get('delay')
-            return int(d) if d else 0
-        except Exception:
-            return 0
+        result = self._probe('proxies', name, url)
+        delay = int(result.get('delay') or 0)
+        if delay:
+            node = self._api('GET', '/proxies/' + urllib.parse.quote(name, safe=''))
+            if _last_delay(node) == 0:
+                raise ValueError('测速站响应不符合预期')
+        return delay
+
+    def _try_probes(self, name, urls):
+        reasons = []
+        for url in urls:
+            try:
+                delay = self._test_one(name, url)
+                if delay:
+                    return delay, ''
+                reason = '测速失败'
+            except urllib.error.HTTPError as exc:
+                with exc:
+                    detail = exc.read(1024).lower()
+                if exc.code == 504:
+                    reason = '测速超时'
+                elif b'no such host' in detail or b'dns' in detail:
+                    reason = 'DNS 解析失败'
+                elif b'connection refused' in detail:
+                    reason = '连接被拒绝'
+                else:
+                    reason = f'内核测速失败（HTTP {exc.code}）'
+            except TimeoutError:
+                reason = '内核响应超时'
+            except ValueError:
+                reason = '测速响应异常'
+            except OSError:
+                reason = '无法连接内核'
+            reasons.append(reason)
+        return 0, ' / '.join(dict.fromkeys(reasons))
 
     def test_node_delay(self, name):
         try:
             if not self.core_alive:
                 return {'ok': False, 'error': '内核未运行'}
-            delay = self._test_one(str(name)) or self._test_one(str(name), 'https://www.cloudflare.com/cdn-cgi/trace')
+            delay, reason = self._try_probes(str(name), PROBE_STATUS)
             self._refresh_proxies()
-            return {'ok': True, 'delay': delay}
+            return {'ok': True, 'delay': delay, 'reason': reason}
         except Exception as e:
             return {'ok': False, 'error': f'测速失败: {e}'}
 
@@ -1373,27 +1425,31 @@ class Backend:
             names = [i['name'] for i in grp.get('items', []) if i.get('leaf')]
             if not names:
                 return {'ok': False, 'error': '没有可测速的节点'}
-            delays = {}
-            # 优先使用 mihomo 原生分组并发测速 API
             try:
-                q = urllib.parse.urlencode({'timeout': 3000, 'url': DELAY_URL})
-                res = self._api('GET', f'/group/{urllib.parse.quote(group_name, safe="")}/delay?{q}', timeout=8.0)
-                if isinstance(res, dict) and res:
-                    for n in names:
-                        delays[n] = int(res.get(n) or 0)
-            except Exception:
-                delays = {}
-            if not delays:
+                res = self._probe('group', group_name, DELAY_URL)
+            except urllib.error.HTTPError as exc:
+                exc.close()
+                # A group 504 means no member passed the primary probe.
+                res = {} if exc.code == 504 else None
+            except (OSError, ValueError):
+                res = None
+            delays = {}
+            if isinstance(res, dict) and res:
+                self._refresh_proxies()
+                for name in names:
+                    if res.get(name) and _last_delay(self.proxies_raw.get(name)) != 0:
+                        delays[name] = int(res[name])
+            # Retry only missing/failed members. Older cores without a group
+            # endpoint still get both probes. Do not retest successful nodes.
+            missing = [n for n in names if n not in delays]
+            if missing:
+                urls = (BACKUP_DELAY_URL,) if isinstance(res, dict) else PROBE_STATUS
                 with ThreadPoolExecutor(max_workers=8) as ex:
-                    futs = {ex.submit(self._test_one, n): n for n in names}
-                    for f in as_completed(futs):
-                        n = futs[f]
-                        try:
-                            delays[n] = f.result()
-                        except Exception:
-                            delays[n] = 0
-            self._refresh_proxies()
-            return {'ok': True, 'delays': delays}
+                    futures = {ex.submit(self._try_probes, n, urls): n for n in missing}
+                    for future in as_completed(futures):
+                        delays[futures[future]] = future.result()[0]
+                self._refresh_proxies()
+            return {'ok': True, 'delays': delays, 'failed': sum(d == 0 for d in delays.values())}
         except Exception as e:
             return {'ok': False, 'error': f'测速失败: {e}'}
 
@@ -1605,6 +1661,17 @@ class Backend:
             return {'ok': False, 'error': str(e)}
 
     # ---------------- system proxy / settings ----------------
+    def system_proxy_active(self):
+        # Retain the ownership flag for shutdown/restore, even after an external change.
+        with self._lock:
+            if not self.settings.get('system_proxy'):
+                return False
+            try:
+                actual = sysproxy.current()
+            except OSError:
+                return False
+            return actual['enabled'] and actual['server'] == f"127.0.0.1:{self.settings['mixed_port']}"
+
     def set_system_proxy(self, on):
         with self._lock:
             on = bool(on)
@@ -1689,10 +1756,17 @@ class Backend:
                 if not sysproxy.set_autostart(value, self._autostart_command()):
                     return {'ok': False, 'error': '写入开机启动项失败'}
             if key == 'tun_mode' and value:
+                if self.settings.get('tun_mode') and self.core_alive:
+                    return {'ok': True}
                 if not self._active_item():
                     return {'ok': False, 'error': '请先导入订阅'}
                 if not _is_admin() and tun_service.status() != tun_service.STOPPED:
                     return {'ok': False, 'error': '请先安装 Windows 服务，或以管理员身份运行'}
+                # Reject conflicts before saving or stopping the working core.
+                try:
+                    tun_service.interface()
+                except OSError as e:
+                    return {'ok': False, 'error': str(e)}
             old = self.settings.get(key)
             self.settings[key] = value
             self._save_settings()
