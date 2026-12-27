@@ -18,6 +18,7 @@ def version(file, pattern):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('directory', type=Path, help='Isolated folder containing four release builds')
+    cli.add_argument('--android-release', action='store_true', help='Tag by Android version and reuse verified Windows builds')
     cli.add_argument('--write', action='store_true', help='Create versioned copies, checksums and README table')
     args = cli.parse_args()
     folder = args.directory.resolve(strict=True)
@@ -30,16 +31,17 @@ def main():
     core_android = version('android/app/src/main/java/com/clashlite/app/CorePack.kt', 'BUNDLED = "v' + semver + '"')
     if core != core_android:
         cli.error('Bundled core versions differ')
-    if app != android:
+    if app != android and not args.android_release:
         cli.error('Windows and Android versions differ')
     rows = [
         ('Windows 单文件版 (x64)', app, 'ClashLite.exe', f'ClashLite-{app}.exe', '直接运行，升级时保留 data 目录'),
         ('Windows 便携版 (x64)', app, 'ClashLite-Portable.zip', f'ClashLite-Portable-{app}.zip', '完整解压后运行目录中的 ClashLite.exe'),
-        ('Android 主应用 (ARM64)', app, 'ClashLite-Android.apk', f'ClashLite-Android-{app}.apk', '手机安装此包即可，已内置内核'),
+        ('Android 主应用 (ARM64)', android, 'ClashLite-Android.apk', f'ClashLite-Android-{android}.apk', '手机安装此包即可，已内置内核'),
         ('Android 独立内核 (ARM64)', core, f'ClashLite-Core-{core}.apk', f'ClashLite-Core-{core}.apk', '可选，同版本无需重复安装'),
     ]
-    manifest = f'SHA256SUMS-{app}.txt'
-    base = f'https://github.com/onepilipig/clash-lite/releases/download/{app}'
+    release = android if args.android_release else app
+    manifest = f'SHA256SUMS-{release}.txt'
+    base = f'https://github.com/onepilipig/clash-lite/releases/download/{release}'
     table = ['| 平台 | 版本号 | 安装包 | 说明 |', '|---|---|---|---|']
     hashes = {}
     for platform, tag, original, name, note in rows:

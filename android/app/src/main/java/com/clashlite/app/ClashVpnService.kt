@@ -8,10 +8,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -33,8 +29,6 @@ class ClashVpnService : VpnService() {
     private var dupFd: Int = -1
     @Volatile
     private var running = false
-    @Volatile
-    private var netCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Core.init(applicationContext)
@@ -116,55 +110,6 @@ class ClashVpnService : VpnService() {
         }
     }
 
-    private fun registerNetworkCallback() {
-        unregisterNetworkCallback()
-        try {
-            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            val req = NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                .build()
-            val cb = object : ConnectivityManager.NetworkCallback() {
-                private var selected: Network? = null
-
-                override fun onAvailable(network: Network) {
-                    if (netCallback !== this) return
-                    try {
-                        if (setUnderlyingNetworks(arrayOf(network))) selected = network
-                    } catch (e: Exception) {
-                        Log.w(TAG, "setUnderlyingNetworks 失败: ${e.message}")
-                    }
-                }
-
-                override fun onLost(network: Network) {
-                    if (netCallback !== this || selected != network) return
-                    selected = null
-                    try {
-                        setUnderlyingNetworks(null)
-                    } catch (_: Exception) {
-                    }
-                }
-            }
-            netCallback = cb
-            cm.registerNetworkCallback(req, cb)
-        } catch (e: Exception) {
-            netCallback = null
-            Log.w(TAG, "注册网络切换监听失败: ${e.message}")
-        }
-    }
-
-    private fun unregisterNetworkCallback() {
-        val cb = netCallback
-        netCallback = null
-        if (cb != null) {
-            try {
-                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-                cm.unregisterNetworkCallback(cb)
-            } catch (_: Exception) {
-            }
-        }
-    }
-
     private fun applyPerAppProxy(b: Builder) {
         val (mode, pkgs) = Core.getAppProxyConfig()
         when (mode) {
@@ -216,6 +161,9 @@ class ClashVpnService : VpnService() {
             .addRoute("::", 0)
             .addDnsServer("fdfe:dcba:9876::2")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // Sockets are not bound to a specific Network. Inherit the system
+            // default and its metering instead of pinning the last available SIM.
+            b.setUnderlyingNetworks(null)
             b.setMetered(false)
         }
         applyPerAppProxy(b)
@@ -247,13 +195,11 @@ class ClashVpnService : VpnService() {
             tun = pfd
             dupFd = dup
             running = true
-            registerNetworkCallback()
             Log.i(TAG, "VPN 已建立 raw=$raw -> fd=$dup")
             Core.onVpnEstablished(dup)
             requestTileSync()
         } catch (e: Exception) {
             Log.e(TAG, "VPN 启动失败: ${e.message}")
-            unregisterNetworkCallback()
             cleanupTun()
             dupFd = -1
             running = false
@@ -279,7 +225,6 @@ class ClashVpnService : VpnService() {
         val fdToRelease = dupFd
         running = false
         dupFd = -1
-        unregisterNetworkCallback()
         cleanupTun()
         if (wasRunning) {
             Log.i(TAG, "VPN 已停止")
@@ -302,7 +247,6 @@ class ClashVpnService : VpnService() {
         val fdToRelease = dupFd
         running = false
         dupFd = -1
-        unregisterNetworkCallback()
         cleanupTun()
         if (wasRunning) {
             Core.onVpnStopped(fdToRelease)

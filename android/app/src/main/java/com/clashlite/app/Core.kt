@@ -20,7 +20,6 @@ import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.ServerSocket
-import java.net.Socket
 import java.net.URI
 import java.net.URL
 import java.net.URLDecoder
@@ -129,6 +128,7 @@ object Core {
     private var coreHasTun = false
     @Volatile
     private var tunFd = -1
+    private var connectedAt = 0L
     @Volatile
     private var uiVisible = false
     private var proxiesRaw = JSONObject()
@@ -144,6 +144,31 @@ object Core {
     private var lastUp = -1L
     private var lastDown = -1L
     private var lastTick = 0L
+    // Device-wide core traffic, independent from any imported server quota.
+    private val usageStore by lazy { appContext.getSharedPreferences("mobile_usage", Context.MODE_PRIVATE) }
+    private var monthKey = ""
+    private var monthBytes = 0L
+    private var flushedAt = 0L
+    private var dirtyUsage = false
+    private val utcMonth = java.text.SimpleDateFormat("yyyy-MM", java.util.Locale.US).apply {
+        timeZone = java.util.TimeZone.getTimeZone("UTC")
+    }
+    private fun updateUsageLocked(now: Long, delta: Long = 0, flush: Boolean = false) {
+        val key = utcMonth.format(java.util.Date(now))
+        if (key != monthKey) {
+            monthKey = key
+            monthBytes = if (usageStore.getString("month", "") == key) usageStore.getLong("bytes", 0) else 0
+        }
+        if (delta > 0) {
+            monthBytes += delta
+            dirtyUsage = true
+        }
+        if (dirtyUsage && (flush || elapsedRealtime() - flushedAt >= 30000L || flushedAt == 0L)) {
+            usageStore.edit().putString("month", key).putLong("bytes", monthBytes).apply()
+            dirtyUsage = false
+            flushedAt = elapsedRealtime()
+        }
+    }
     private var lastProxiesRefresh = 0L
     private var coreStartedAt = 0L
     private val retries = RestartPolicy()
@@ -264,16 +289,15 @@ object Core {
         saveSettings()
     }
 
-    private fun saveSettings() {
+    private fun saveSettings(): Boolean {
         try {
             val tmp = File(settingsFile.parentFile, "settings.tmp")
             tmp.writeText(settings.toString(2))
-            if (!tmp.renameTo(settingsFile)) {
-                settingsFile.writeText(settings.toString(2))
-                tmp.delete()
-            }
+            check(tmp.renameTo(settingsFile))
+            return true
         } catch (e: Exception) {
             Log.w(TAG, "保存设置失败: ${e.message}")
+            return false
         }
     }
 
@@ -360,6 +384,11 @@ object Core {
         }
     }
 
+    private fun quickPackages(): List<String> {
+        val a = settings.optJSONArray("domestic_bypass") ?: return emptyList()
+        return (0 until a.length()).map { a.optString(it) }.filter { it in domesticApps }.distinct()
+    }
+
     fun getAppProxyConfig(): Pair<String, List<String>> {
         synchronized(lock) {
             val mode = settings.optString("app_proxy_mode", "all")
@@ -369,7 +398,7 @@ object Core {
                 val s = arr.optString(i)
                 if (s.isNotBlank()) list.add(s)
             }
-            return mode to list
+            return effectiveApps(mode, list, quickPackages())
         }
     }
 
@@ -405,39 +434,6 @@ object Core {
             return if (text.isBlank()) JSONObject() else JSONObject(text)
         } finally {
             conn.disconnect()
-        }
-    }
-
-    /** HttpURLConnection 不支持 PATCH，用原始 Socket 发一条 HTTP/1.1 请求。 */
-    private fun apiPatch(path: String, body: JSONObject, timeoutMs: Int = 3000): JSONObject {
-        val port: Int
-        val secret: String
-        synchronized(lock) {
-            port = settings.optInt("controller_port", 9097)
-            secret = settings.optString("secret")
-        }
-        val payload = body.toString().toByteArray(Charsets.UTF_8)
-        Socket().use { s ->
-            s.connect(InetSocketAddress("127.0.0.1", port), timeoutMs)
-            s.soTimeout = timeoutMs
-            val head = "PATCH $path HTTP/1.1\r\n" +
-                "Host: 127.0.0.1:$port\r\n" +
-                "Authorization: Bearer $secret\r\n" +
-                "Content-Type: application/json\r\n" +
-                "Content-Length: ${payload.size}\r\n" +
-                "Connection: close\r\n\r\n"
-            val out = s.getOutputStream()
-            out.write(head.toByteArray(Charsets.UTF_8))
-            out.write(payload)
-            out.flush()
-            val raw = s.getInputStream().readBytes().toString(Charsets.UTF_8)
-            val idx = raw.indexOf("\r\n\r\n")
-            val header = if (idx >= 0) raw.substring(0, idx) else raw
-            val respBody = if (idx >= 0) raw.substring(idx + 4) else ""
-            val status = header.lineSequence().firstOrNull() ?: ""
-            val code = status.split(" ").getOrNull(1)?.toIntOrNull() ?: 0
-            if (code !in 200..299) throw RuntimeException("HTTP $status")
-            return if (respBody.isBlank()) JSONObject() else JSONObject(respBody)
         }
     }
 
@@ -975,7 +971,7 @@ object Core {
     }
 
     @Suppress("UNCHECKED_CAST")
-    private fun buildRuntimeConfig(): String? {
+    private fun buildRuntimeConfig(modeOverride: String? = null): String? {
         val item = activeItem() ?: return "尚未导入订阅"
         val src = File(profilesDir, item.optString("file"))
         if (!src.exists()) return "订阅文件丢失，请重新导入"
@@ -999,7 +995,7 @@ object Core {
         cfg["mixed-port"] = mixedPort
         cfg["allow-lan"] = allowLan
         cfg["bind-address"] = if (allowLan) "*" else "127.0.0.1"
-        cfg["mode"] = mode
+        cfg["mode"] = modeOverride ?: mode
         cfg["log-level"] = "info"
         cfg["external-controller"] = "127.0.0.1:$ctrlPort"
         cfg["secret"] = secret
@@ -1018,12 +1014,18 @@ object Core {
         val dns = LinkedHashMap<String, Any?>()
         dns["enable"] = true
         dns["listen"] = "${if (allowLan) "0.0.0.0" else "127.0.0.1"}:1053"
-        dns["ipv6"] = true
+        val v6 = settings.optBoolean("ipv6", true)
+        cfg["ipv6"] = v6
+        dns["ipv6"] = v6
         dns["enhanced-mode"] = "fake-ip"
         dns["fake-ip-range"] = "198.18.0.1/16"
         dns["fake-ip-filter"] = FAKE_IP_FILTER
         dns["default-nameserver"] = listOf("223.5.5.5", "119.29.29.29")
-        dns["nameserver"] = listOf("https://dns.alidns.com/dns-query", "https://doh.pub/dns-query")
+        dns["nameserver"] = when (settings.optString("dns_mode")) {
+            "cloudflare" -> listOf("https://1.1.1.1/dns-query", "https://1.0.0.1/dns-query")
+            "google" -> listOf("https://dns.google/dns-query")
+            else -> listOf("https://dns.alidns.com/dns-query", "https://doh.pub/dns-query")
+        }
         cfg["dns"] = dns
 
         cfg["tun"] = if (hasTunFd()) {
@@ -1265,6 +1267,9 @@ object Core {
 
     fun setUiVisible(visible: Boolean): JSONObject {
         uiVisible = visible
+        if (!visible) vpnEvents.execute {
+            synchronized(lock) { updateUsageLocked(System.currentTimeMillis(), flush = true) }
+        }
         return JSONObject().put("ok", true)
     }
 
@@ -1281,6 +1286,11 @@ object Core {
             if (pid <= 0 || Native.isAlive(pid) == 0) {
                 coreAlive = false
                 resetRuntimeStats()
+                if (!settings.optBoolean("reconnect", true)) {
+                    wantCore = false
+                    if (vpnActive) failVpn()
+                    return
+                }
                 if (retries.ready(now)) {
                     val err = try {
                         startCoreLocked()
@@ -1333,7 +1343,16 @@ object Core {
             for (i in 0 until conns.length()) {
                 val x = conns.optJSONObject(i) ?: continue
                 val cid = x.optString("id")
-                if (cid.isNotEmpty()) curMap[cid] = x
+                if (cid.isNotEmpty()) {
+                    val prev = activeConnsMap[cid]
+                    val delta = x.optLong("download") - (prev?.optLong("download") ?: x.optLong("download"))
+                    x.put("rate", if (lastTick > 0 && nowT > lastTick) delta.coerceAtLeast(0)*1000.0/(nowT-lastTick) else 0)
+                    if (uiVisible && curMap.size < 100 && vpnActive) {
+                        val label = prev?.optString("appLabel") ?: MobileTools.owner(appContext, x)
+                        x.put("appLabel", label)
+                    }
+                    curMap[cid] = x
+                }
             }
             if (activeConnsMap.isNotEmpty()) {
                 for ((cid, prev) in activeConnsMap) {
@@ -1359,6 +1378,11 @@ object Core {
                     ur = (up - lastUp) / dt
                 }
             }
+            if (vpnActive && coreHasTun) {
+                val rx = if (lastDown < 0 || down < lastDown) down else down - lastDown
+                val tx = if (lastUp < 0 || up < lastUp) up else up - lastUp
+                updateUsageLocked(nowT, rx + tx)
+            }
             lastUp = up
             lastDown = down
             lastTick = nowT
@@ -1383,7 +1407,7 @@ object Core {
         }
         if (!enabled || item == null) return
         if (item.optString("source") != "url" || item.optString("url").isEmpty()) return
-        val ivHours = item.optInt("update_interval", 0)
+        val ivHours = synchronized(lock) { settings.optInt("interval", 0) }.takeIf { it > 0 } ?: item.optInt("update_interval", 0)
         val intervalSec = if (ivHours > 0) ivHours * 3600L else AUTO_UPDATE_INTERVAL
         if (now / 1000.0 - item.optDouble("updated_at", 0.0) < intervalSec) return
         Thread({
@@ -1441,6 +1465,7 @@ object Core {
                 if (tunFd >= 3 && tunFd != fd) {
                     oldToClose = tunFd
                 }
+                if (!vpnActive) connectedAt = elapsedRealtime()
                 vpnActive = true
                 tunFd = fd
                 retries.reset()
@@ -1548,6 +1573,7 @@ object Core {
 
     fun getState(): JSONObject {
         synchronized(lock) {
+            updateUsageLocked(System.currentTimeMillis())
             val st = settings
             val cur = pickCurrentNodeLocked()
             var profile: Any = JSONObject.NULL
@@ -1584,12 +1610,15 @@ object Core {
                 .put("core_running", running)
                 .put("core_version", if (running) coreVersion else "")
                 .put("mode", st.optString("mode", "rule"))
+                .put("connected_seconds", if (vpnActive) (elapsedRealtime() - connectedAt) / 1000 else 0)
                 .put("system_proxy", vpnActive)
                 .put("mixed_port", st.optInt("mixed_port", 7897))
                 .put("controller_port", st.optInt("controller_port", 9097))
                 .put("profile", profile)
                 .put("current_node", cur ?: JSONObject.NULL)
                 .put("traffic", tr)
+                .put("mobile_month", monthKey)
+                .put("mobile_bytes", monthBytes)
                 .put("conn_count", statConn)
                 .put("tcp", statTcp)
                 .put("udp", statUdp)
@@ -1597,7 +1626,11 @@ object Core {
                 .put(
                     "settings", JSONObject()
                         .put("allow_lan", st.optBoolean("allow_lan", false))
-                        .put("auto_start", false)
+                        .put("auto_start", st.optBoolean("auto_start"))
+                        .put("reconnect", st.optBoolean("reconnect", true))
+                        .put("ipv6", st.optBoolean("ipv6", true))
+                        .put("dns_mode", st.optString("dns_mode", "auto"))
+                        .put("interval", st.optInt("interval", 0))
                         .put("close_to_tray", true)
                         .put("start_hidden", false)
                         .put("auto_update", st.optBoolean("auto_update", true))
@@ -1606,6 +1639,7 @@ object Core {
                         .put("custom_rule_count", (st.optJSONArray("custom_rules")?.length() ?: 0))
                         .put("app_proxy_mode", st.optString("app_proxy_mode", "all"))
                         .put("app_proxy_list", st.optJSONArray("app_proxy_list") ?: JSONArray())
+                        .put("domestic_bypass", JSONArray(quickPackages()))
                         .put("data_dir", dataDir.absolutePath)
                 )
         }
@@ -1743,20 +1777,41 @@ object Core {
         }
     }
 
-    fun setMode(mode: String): JSONObject {
-        if (!MODES.contains(mode)) return err("无效的模式")
-        try {
-            if (!coreAlive) return err("内核未运行")
-            apiPatch("/configs", JSONObject().put("mode", mode))
-            synchronized(lock) {
-                settings.put("mode", mode)
-                saveSettings()
+    // Android cmfa disables PATCH /configs. The file-backed core handles SIGHUP.
+    private fun reloadModeLocked(mode: String): Boolean {
+        if (buildRuntimeConfig(mode) != null) return false
+        val pid = corePid
+        if (pid <= 0 || Native.isAlive(pid) == 0 ||
+            Native.killPid(pid, android.system.OsConstants.SIGHUP) != 0) return false
+        val deadline = elapsedRealtime() + 4000
+        while (elapsedRealtime() < deadline) {
+            if (Native.isAlive(pid) == 0) return false
+            try {
+                val actual = api("GET", "/configs", null, 500).optString("mode")
+                if (actual.equals(mode, ignoreCase = true)) return true
+            } catch (_: java.io.IOException) {
+                // The local controller can briefly reconnect during a reload.
             }
-            refreshVpnNotification()
-            return JSONObject().put("ok", true)
-        } catch (e: Exception) {
-            return err("切换模式失败: ${e.message}")
+            Thread.sleep(100)
         }
+        return false
+    }
+
+    fun setMode(mode: String): JSONObject = synchronized(lock) {
+        if (!MODES.contains(mode)) return@synchronized err("无效的模式")
+        if (!coreAlive) return@synchronized err("内核未运行")
+        val previous = settings.optString("mode", "rule")
+        val failure = switchModeVerified(previous, mode, ::reloadModeLocked) {
+            // No new mode has been committed. Rebuild from the previous settings.
+            startCoreLocked() == null &&
+                api("GET", "/configs").optString("mode").equals(previous, ignoreCase = true)
+        }
+        if (failure != null) return@synchronized err(failure)
+        settings.put("mode", mode)
+        saveSettings()
+        refreshProxies()
+        refreshVpnNotification()
+        JSONObject().put("ok", true)
     }
 
     // ---------------- providers / connections / rules / logs ----------------
@@ -1850,6 +1905,11 @@ object Core {
     }
 
     fun setCustomRules(text: String): JSONObject {
+        if (text.length > 262144) return err("自定义规则过长")
+        val invalid = text.lineSequence().map { it.trim() }
+            .filter { it.isNotBlank() && !it.startsWith("#") }
+            .any { ',' !in it || it.startsWith(',') || it.endsWith(',') }
+        if (invalid) return err("规则格式不完整，原规则未修改")
         val cleaned = cleanCustomRules(text)
         val arr = JSONArray()
         for (r in cleaned) arr.put(r)
@@ -2032,7 +2092,8 @@ object Core {
             list.sortWith(compareBy<Triple<String, String, Boolean>> { it.third }.thenBy { it.second.lowercase() })
             val arr = JSONArray()
             for ((pkg, label, isSys) in list) {
-                arr.put(JSONObject().put("pkg", pkg).put("name", label).put("system", isSys))
+                arr.put(JSONObject().put("pkg", pkg).put("name", label).put("system", isSys)
+                    .put("domestic", domesticApps[pkg] ?: ""))
             }
             JSONObject().put("apps", arr)
         } catch (e: Exception) {
@@ -2040,7 +2101,7 @@ object Core {
         }
     }
 
-    fun setAppProxy(mode: String, pkgs: JSONArray): JSONObject {
+    fun setAppProxy(mode: String, pkgs: JSONArray, quick: JSONArray? = null): JSONObject {
         if (!APP_PROXY_MODES.contains(mode)) return err("无效的分应用模式")
         val clean = JSONArray()
         val seen = HashSet<String>()
@@ -2048,20 +2109,45 @@ object Core {
             val p = pkgs.optString(i).trim()
             if (p.isNotEmpty() && p != appContext.packageName && seen.add(p)) clean.put(p)
         }
-        if (mode == "whitelist" && seen.none { pkg ->
+        val selected = if (quick == null) synchronized(lock) { quickPackages() } else
+            (0 until quick.length()).map { quick.optString(it) }.distinct()
+        if (selected.any { it !in domesticApps }) return err("不支持的快捷绕过应用")
+        val effective = effectiveApps(mode, seen.toList(), selected)
+        if (mode == "whitelist" && effective.second.none { pkg ->
                 runCatching { appContext.packageManager.getApplicationInfo(pkg, 0) }.isSuccess
-            }) return err("请至少选择一个已安装的应用")
+            }) return err("绕过后没有应用可进入 VPN，请先调整「仅代理所选」")
+        val oldFd: Int
         synchronized(lock) {
+            val previous = getAppProxyConfig()
+            oldFd = if (vpnActive && (previous.first != effective.first ||
+                    previous.second.toSet() != effective.second.toSet())) tunFd else -1
+            val oldMode = settings.optString("app_proxy_mode", "all")
+            val oldList = settings.optJSONArray("app_proxy_list")
+            val oldQuick = settings.optJSONArray("domestic_bypass")
             settings.put("app_proxy_mode", mode)
             settings.put("app_proxy_list", clean)
-            saveSettings()
+            settings.put("domestic_bypass", JSONArray(selected))
+            if (!saveSettings()) {
+                settings.put("app_proxy_mode", oldMode)
+                settings.put("app_proxy_list", oldList)
+                settings.put("domestic_bypass", oldQuick)
+                return err("保存失败，请检查存储空间。已保留原设置")
+            }
         }
-        if (vpnActive) {
+        if (oldFd >= 3) {
             try {
                 appContext.startService(Intent(appContext, ClashVpnService::class.java).setAction(ClashVpnService.ACTION_REBUILD))
-            } catch (e: Exception) {
-                Log.w(TAG, "重建 VPN 接口失败: ${e.message}")
+                val until = elapsedRealtime() + 16000
+                while (elapsedRealtime() < until) {
+                    if (synchronized(lock) { vpnActive && tunFd != oldFd && coreAlive && coreHasTun })
+                        return JSONObject().put("ok", true)
+                    if (!vpnActive) break
+                    Thread.sleep(120)
+                }
+            } catch (_: Exception) {
+                Log.w(TAG, "重建 VPN 接口失败")
             }
+            return err("设置已保存，未确认 VPN 重连成功，请检查连接并手动重连")
         }
         return JSONObject().put("ok", true)
     }
@@ -2152,14 +2238,14 @@ object Core {
     }
 
     fun setSetting(key: String, value: Boolean): JSONObject {
-        if (key !in setOf("allow_lan", "auto_start", "auto_update", "close_to_tray", "start_hidden", "simple_rules")) {
+        if (key !in setOf("allow_lan", "auto_start", "reconnect", "ipv6", "auto_update", "close_to_tray", "start_hidden", "simple_rules")) {
             return err("未知设置项")
         }
         synchronized(lock) {
-            val old = settings.optBoolean(key, false)
+            val old = settings.optBoolean(key, key in setOf("ipv6", "reconnect", "auto_update"))
             settings.put(key, value)
             saveSettings()
-            if (key == "simple_rules" && activeItem() != null) {
+            if (key in setOf("simple_rules", "ipv6") && activeItem() != null) {
                 val e = reloadCoreLocked()
                 if (e != null) {
                     settings.put(key, old)
@@ -2492,6 +2578,98 @@ object Core {
         }
     }
 
+    fun setOption(key: String, value: String): JSONObject = synchronized(lock) {
+        when (key) {
+            "interval" -> {
+                val hours = value.toIntOrNull() ?: return@synchronized err("无效的更新间隔")
+                if (hours !in listOf(0,1,6,12,24,48)) return@synchronized err("无效的更新间隔")
+                settings.put(key, hours)
+            }
+            "dns_mode" -> {
+                if (value !in setOf("auto","cloudflare","google")) return@synchronized err("无效的 DNS")
+                val old = settings.optString(key,"auto")
+                settings.put(key, value)
+                if (activeItem() != null && reloadCoreLocked() != null) {
+                    settings.put(key,old)
+                    reloadCoreLocked()
+                    return@synchronized err("DNS 设置失败，已恢复原设置")
+                }
+            }
+            else -> return@synchronized err("未知选项")
+        }
+        saveSettings()
+        JSONObject().put("ok",true)
+    }
+
+    fun checkApp(): JSONObject {
+        val data = JSONObject(String(downloadBinary("https://api.github.com/repos/onepilipig/clash-lite/releases/latest", 524288)))
+        val tag = data.getString("tag_name")
+        fun version(s: String): Long {
+            val v = s.removePrefix("v")
+            require(v.matches(Regex("""[0-9]{1,3}([.][0-9]{1,3}){2}""")))
+            return v.split(".").fold(0L) { n, x -> n * 1000 + x.toInt() }
+        }
+        return JSONObject().put("version",tag).put("available",version(tag)>version(appVersion))
+    }
+
+    fun backupContent(): ByteArray = synchronized(lock) {
+        val profiles = JSONArray()
+        val list = index.getJSONArray("items")
+        require(list.length() in 1..100)
+        var size = 0L
+        for (i in 0 until list.length()) {
+            val item = list.getJSONObject(i)
+            val file = File(profilesDir, item.getString("file"))
+            require(file.canonicalFile.parentFile == profilesDir.canonicalFile)
+            size += file.length()
+            require(size <= 8 * 1024 * 1024)
+            profiles.put(JSONObject().put("name", item.getString("name")).put("content", file.readText())
+                .put("url", item.optString("url")))
+        }
+        JSONObject().put("profiles", profiles).put("rules",getCustomRules().getJSONArray("rules")).toString().toByteArray()
+    }
+
+    // Merge as inactive profiles. Never overwrite a subscription or change the active tunnel.
+    fun restoreContent(bytes: ByteArray): JSONObject {
+        val backup = JSONObject(String(bytes))
+        val list = backup.getJSONArray("profiles")
+        require(list.length() in 1..100)
+        val items = (0 until list.length()).map { i ->
+            val p = list.getJSONObject(i)
+            val url = p.optString("url")
+            require(url.isEmpty() || validSubscriptionUrl(url))
+            val (text, stats) = parseProfileText(p.getString("content"))
+            val id = UUID.randomUUID().toString()
+            val item = stats.put("id",id).put("file","$id.yaml").put("name","恢复 · " + p.getString("name").take(58))
+                .put("url",url).put("source",if (url.isBlank()) "file" else "url").put("updated_at",nowSec())
+            item to text
+        }
+        synchronized(lock) {
+            val dest = index.getJSONArray("items")
+            val old = dest.length()
+            val created = mutableListOf<File>()
+            try {
+                for ((item,text) in items) {
+                    val file = File(profilesDir,item.getString("file"))
+                    check(file.createNewFile())
+                    created.add(file)
+                    file.writeText(text)
+                    dest.put(item)
+                }
+                val tmp = File(profilesDir, "restore.tmp")
+                try {
+                    tmp.writeText(index.toString(2))
+                    check(tmp.renameTo(indexFile))
+                } finally { tmp.delete() }
+            } catch (e: Exception) {
+                while (dest.length()>old) dest.remove(dest.length()-1)
+                created.forEach { it.delete() }
+                throw e
+            }
+        }
+        return JSONObject().put("ok",true).put("count",items.size).put("rules",backup.optJSONArray("rules") ?: JSONArray())
+    }
+
     fun getProfiles(): JSONObject {
         synchronized(lock) {
             val aid = activeId()
@@ -2503,7 +2681,7 @@ object Core {
                     .put("id", it.optString("id"))
                     .put("name", it.optString("name"))
                     .put("source", it.optString("source", "file"))
-                    .put("url", it.optString("url", ""))
+                    .put("has_url", it.optString("url").isNotBlank())
                     .put("node_count", it.optInt("node_count", 0))
                     .put("provider_count", it.optInt("provider_count", 0))
                     .put("rule_count", it.optInt("rule_count", 0))

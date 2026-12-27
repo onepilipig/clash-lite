@@ -47,6 +47,13 @@ class Bridge(private val activity: MainActivity) {
         fun s(i: Int): String = if (args.isNull(i)) "" else args.optString(i, "")
         return when (method) {
             "get_state" -> Core.getState()
+            "set_option" -> Core.setOption(s(0), s(1))
+            "check_app" -> Core.checkApp()
+            "diagnose" -> MobileTools.diagnose(s(0))
+            "document" -> activity.document(s(0), s(1))
+            "paste" -> activity.paste()
+            "import_text" -> Core.importProfileText("导入的配置", s(0))
+            "open_page" -> activity.openPage(s(0))
             "get_proxies" -> Core.getProxies()
             "select_proxy" -> Core.selectProxy(s(0), s(1))
             "test_delay" -> Core.testDelay(s(0))
@@ -90,7 +97,7 @@ class Bridge(private val activity: MainActivity) {
             "set_app_proxy" -> {
                 val mode = s(0)
                 val arr = args.optJSONArray(1) ?: JSONArray()
-                Core.setAppProxy(mode, arr)
+                Core.setAppProxy(mode, arr, args.optJSONArray(2))
             }
             "restart_core" -> Core.restartCore()
             "check_core_update" -> Core.checkCoreUpdate()

@@ -27,8 +27,8 @@ android {
         applicationId = if (coreOnly) "com.clashlite.core" else "com.clashlite.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = if (coreOnly) coreVersion.split(".").fold(0) { n, v -> n * 1000 + v.toInt() } else 5
-        versionName = if (coreOnly) coreVersion else "1.0.0"
+        versionCode = if (coreOnly) coreVersion.split(".").fold(0) { n, v -> n * 1000 + v.toInt() } else 10
+        versionName = if (coreOnly) coreVersion else "1.1.3"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
@@ -91,5 +91,8 @@ android {
 }
 
 dependencies {
-    if (!coreOnly) implementation("org.yaml:snakeyaml:2.2")
+    if (!coreOnly) {
+        implementation("org.yaml:snakeyaml:2.2")
+        implementation("com.google.zxing:core:3.5.3")
+    }
 }

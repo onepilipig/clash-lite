@@ -3,8 +3,42 @@ package com.clashlite.app
 import java.io.FileOutputStream
 import java.nio.file.Files
 
-// 用 kotlinc 与 RuntimePolicy.kt 一起编译，在 JVM 上运行，无需设备。
+// 与 RuntimePolicy.kt 和 LocalBackup.kt 一起编译，在 JVM 上运行，无需设备。
 fun main() {
+    val douyin = "com.ss.android.ugc.aweme"
+    val lite = "com.ss.android.ugc.aweme.lite"
+    val play = "com.android.vending"
+    val unrelated = listOf(play,"com.google.android.youtube","com.openai.chatgpt","com.zhiliaoapp.musically",douyin+".other")
+    val manual = listOf(douyin,play)
+    check(effectiveApps("all", manual, unrelated) == ("all" to emptyList<String>()))
+    check(effectiveApps("all", manual, listOf(douyin,lite,douyin)) == ("blacklist" to listOf(douyin,lite)))
+    check(effectiveApps("blacklist", manual, listOf(douyin,lite)).second == listOf(douyin,play,lite))
+    check(effectiveApps("whitelist", manual, listOf(douyin)) == ("whitelist" to listOf(play)))
+    check(effectiveApps("whitelist", listOf(douyin), listOf(douyin)).second.isEmpty())
+    for (mode in listOf("blacklist","whitelist")) check(effectiveApps(mode, manual, emptyList()) == mode to manual)
+    println("PASS: Android app bypass, exact match, priority, deduplication and restore")
+    val sample = "12:22:33 level=warning DNS timeout https://example.invalid?token=private private-key: SAMPLE 192.0.2.10"
+    check(privateLog(sample) == "12:22:33 WARN 连接超时")
+    val password = "backup-test-only"
+    val cipher = LocalBackup.transform(sample.toByteArray(), password, true)
+    check(!cipher.contentEquals(LocalBackup.transform(sample.toByteArray(), password, true)))
+    check(LocalBackup.transform(cipher, password, false).contentEquals(sample.toByteArray()))
+    check(runCatching { LocalBackup.transform(cipher, password + "x", false) }.isFailure)
+    cipher[cipher.lastIndex] = (cipher.last().toInt() xor 1).toByte()
+    check(runCatching { LocalBackup.transform(cipher, password, false) }.isFailure)
+    check(runCatching { LocalBackup.transform(byteArrayOf(), password, false) }.isFailure)
+    var current = "rule"
+    var restores = 0
+    for (next in listOf("global", "direct", "rule", "direct", "global", "rule")) {
+        check(switchModeVerified(current, next, { current = it; true }, { error("unexpected recovery") }) == null)
+        check(current == next)
+    }
+    check(switchModeVerified(current, current, { error("unexpected reload") }, { false }) == null)
+    check(switchModeVerified(current, "direct", { false }, { restores++; true })!!.contains("已恢复"))
+    check(switchModeVerified(current, "global", { throw java.io.IOException() }, { restores++; true }) != null)
+    check(restores == 2 && current == "rule")
+    check(switchModeVerified(current, "global", { false }, { false })!!.contains("恢复失败"))
+    println("PASS: global, direct, rule, no-op, timeout, reset and rollback")
     check(!validAppSelection("whitelist", 0))
     check(validAppSelection("whitelist", 1))
     check(validAppSelection("blacklist", 0))

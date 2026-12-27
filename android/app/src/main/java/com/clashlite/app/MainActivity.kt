@@ -68,6 +68,21 @@ class MainActivity : Activity() {
             }
         }
         web.webChromeClient = object : WebChromeClient() {
+            override fun onJsConfirm(view: WebView, url: String, message: String, result: android.webkit.JsResult): Boolean {
+                if (isFinishing || isDestroyed || url.substringBefore("#") != "file:///android_asset/web/index.html") {
+                    result.cancel()
+                    return true
+                }
+                android.app.AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Clash Lite")
+                    .setMessage(message.take(500))
+                    .setNegativeButton("取消") { _, _ -> result.cancel() }
+                    .setPositiveButton("确定") { _, _ -> result.confirm() }
+                    .setOnCancelListener { result.cancel() }
+                    .show()
+                return true
+            }
+
             override fun onConsoleMessage(cm: ConsoleMessage): Boolean {
                 // Do not copy page content or subscription details to logcat.
                 return true
@@ -96,6 +111,11 @@ class MainActivity : Activity() {
 
         Thread({
             Core.startup()
+            if (savedInstanceState == null && intent?.data == null && current === this) {
+                val state = Core.getState()
+                if (state.optBoolean("core_running") && !state.optBoolean("system_proxy") &&
+                    state.optJSONObject("settings")?.optBoolean("auto_start") == true) Core.setSystemProxy(true)
+            }
             handleIncomingIntent(intent)
         }, "clash-startup").start()
     }
@@ -148,6 +168,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         if (current === this) currentRef.clear()
+        documents.close()
         pendingPick.close()
         pendingVpn.close()
         if (::web.isInitialized) {
@@ -162,7 +183,9 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        moveTaskToBack(true)
+        web.evaluateJavascript("window.mobileBack ? window.mobileBack() : false") {
+            if (it != "true" && !isDestroyed) moveTaskToBack(true)
+        }
     }
 
     private fun applySafeInsetsToWeb() {
@@ -279,6 +302,78 @@ class MainActivity : Activity() {
         return applyResult()
     }
 
+    private val documents = RequestSlot<Intent>()
+
+    fun paste(): JSONObject {
+        if (!hasWindowFocus()) return JSONObject().put("ok",false).put("error","请在前台操作")
+        val clip = getSystemService(android.content.ClipboardManager::class.java).primaryClip
+        val raw = clip?.getItemAt(0)?.text?.toString().orEmpty().trim()
+        require(raw.length <= 524288)
+        return JSONObject().put("text",raw)
+    }
+
+    fun openPage(name: String): JSONObject {
+        val path = when(name) {
+            "repo" -> ""
+            "releases" -> "/releases/latest"
+            "license" -> "/blob/main/LICENSE"
+            else -> return JSONObject().put("ok",false)
+        }
+        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/onepilipig/clash-lite" + path)))
+        return JSONObject().put("ok",true)
+    }
+
+    fun document(action: String, pass: String): JSONObject {
+        val intent = when (action) {
+            "scan" -> Intent(this,QrActivity::class.java)
+            "restore", "quota" -> Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+            "backup","logs" -> Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType(if (action=="logs") "text/plain" else "application/octet-stream")
+                .putExtra(Intent.EXTRA_TITLE, if (action=="logs") "ClashLite-log.txt" else "ClashLite.clb")
+            else -> return JSONObject().put("ok",false)
+        }
+        val code = documents.begin() ?: return JSONObject().put("ok",false).put("error","已有待完成的操作")
+        runOnUiThread {
+            if (documents.active(code)) try {
+                @Suppress("DEPRECATION")
+                startActivityForResult(intent,code)
+            } catch (_: Exception) { documents.complete(code,Intent()) }
+        }
+        val result = documents.await(code,160)
+        val cancel = JSONObject().put("canceled",true)
+        if (result == null || current !== this) return cancel
+        if (action == "scan") return result.getStringExtra("qr")?.let { JSONObject().put("text",it) } ?: cancel
+        val uri = result.data ?: return cancel
+        require(uri.scheme == "content")
+        return try {
+            if (action == "quota") {
+                val data = contentResolver.openInputStream(uri)!!.use { Core.readLimited(it, 4096) }
+                val q = JSONObject(String(data, Charsets.UTF_8))
+                val fields = JSONObject()
+                for (key in listOf("used","limit","warning_at","updated","month")) fields.put(key, q.get(key))
+                JSONObject().put("quota", fields)
+            } else if (action == "restore") {
+                val input = contentResolver.openInputStream(uri)!!.use { Core.readLimited(it,LocalBackup.LIMIT) }
+                Core.restoreContent(LocalBackup.transform(input,pass,false))
+            } else {
+                val data = if (action=="backup") LocalBackup.transform(Core.backupContent(),pass,true)
+                    else {
+                        val lines = Core.getLogs(300).getJSONArray("lines")
+                        (0 until lines.length()).joinToString("\n") { privateLog(lines.getString(it)) }.toByteArray()
+                    }
+                contentResolver.openOutputStream(uri,"wt")!!.use { it.write(data) }
+                JSONObject().put("ok",true)
+            }
+        } catch (_: Exception) {
+            JSONObject().put("ok",false).put("error",when(action) {
+                "quota" -> "无法读取流量记录，请选择有效的 quota.json"
+                "restore" -> "无法恢复，请检查文件和密码"
+                else -> "写入失败，请检查空间、订阅和权限"
+            })
+        }
+    }
+
     private fun queryDisplayName(uri: Uri): String {
         try {
             contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
@@ -295,6 +390,10 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (documents.active(requestCode)) {
+            documents.complete(requestCode, if (resultCode==RESULT_OK && data!=null) data else Intent())
+            return
+        }
         if (pendingVpn.complete(requestCode, resultCode == RESULT_OK)) return
         if (pendingPick.active(requestCode)) {
             if (resultCode != RESULT_OK || data?.data == null) {

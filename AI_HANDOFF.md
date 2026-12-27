@@ -7,7 +7,7 @@
 | 组件 | 版本与入口 |
 |---|---|
 | Windows | v1.0.0，版本号在 `windows/paths.py`，入口为 `windows/main.py` |
-| Android | 主应用 v1.0.0，版本码 5，arm64-v8a。已构建 Release 包，沿用历史 Android Debug 签名，未做 ARM 真机验证 |
+| Android | 主应用 v1.1.3，版本码 10，arm64-v8a。沿用历史 Android Debug 签名，独立内核 v1.19.35 |
 | 内核 | 内置 mihomo v1.19.35。独立内核包和主程序各自管理版本 |
 | Windows 服务 | ClashLiteTun，服务标记 v2。服务协议未变，内核已移除本机编译路径 |
 
@@ -24,7 +24,7 @@
 - **系统代理**　`windows/sysproxy.py` 保存接管前的注册表快照。界面和托盘使用 `system_proxy_active()` 核对实际开关与地址。用户或其他软件切换代理后，退出时不能覆盖对方的地址。
 - **TUN**　`windows/tun_service.py` 查询 IPv4 最佳路由和接口属性。开启前遇到虚拟出口会提示冲突。服务模式下由受保护的转发进程接管 TUN，用户内核绑定物理网卡。管理员模式由内核直接接管。服务入口保留在 Go 的 main 函数，移到 init 会导致启动死锁。改服务时递增 revision 并按 README 重建内核。
 - **测速**　`windows/backend.py` 对照同一时间戳的分 URL 历史判断 HTTP 响应。批量测速只对失败节点补测。内核可能只返回通用错误，不能据此断定 DNS 失败或目标网站不可用。
-- **界面**　`web/app.js` 由两端共用。检查新增桥接字段在旧版 Android 上缺失时的行为。`windows/winframe.py` 使用独立 WinDLL 实例，避免全局修改 pywebview 的 SetWindowPos 参数类型。
+- **界面**　`web/app.js` 仅供 Windows 使用。检查新增桥接字段在旧版 Android 上缺失时的行为。`windows/winframe.py` 使用独立 WinDLL 实例，避免全局修改 pywebview 的 SetWindowPos 参数类型。
 
 ## v1.0.0 节点月用量
 
@@ -35,12 +35,12 @@
 
 ## 双端回归记录
 
-- 两端共享 `web`，修改后将 app.js、app.css、index.html 同步到 Android 的 `app/src/main/assets/web`。不要打包 mock.js。Android 小屏顶部保留规则和日志，底栏五项。
+- 手机界面独立维护在 android/app/src/main/assets/web，禁止用桌面 web 覆盖。侧栏打开子页后，标题返回和系统返回均应回到侧栏。
 - 外部订阅须确认后再导入。两端限制下载重定向和额外监听配置，拒绝编辑时保留原订阅。Android 的 WebView 只载入打包页面，VPN 授权和文件选择仍需设备验证。
-- Android 主应用用 `gradlew.bat :app:assembleDebug :app:lintDebug`。用于独立内核包的禁用 Kotlin 标准库参数不可用于主程序。使用 JVM 单独编译运行 RuntimePolicy.kt 和 tools/RuntimePolicyTest.kt，默认 Gradle 单测任务没有测试源。
+- Android 主应用用 `gradlew.bat :app:assembleDebug :app:lintDebug`。用于独立内核包的禁用 Kotlin 标准库参数不可用于主程序。使用 JVM 单独编译运行 RuntimePolicy.kt、LocalBackup.kt 和 tools/RuntimePolicyTest.kt，默认 Gradle 单测任务没有测试源。
 - 订阅更新写入前复核来源地址，换链接时清除原用量和更新间隔。Android 仅代理所选时须至少一个有效应用，授权与选文件的超时回调不得影响下一次请求。
 - 已安装 Chrome 和 playwright-core 时运行 `node tests/ui.cjs`，用模拟桥接验证 320、360、390、890、1120 像素宽度下的七个页面。真机待测项包括 VPN 授权取消、锁屏唤醒、快速设置磁贴、分应用策略和多网络切换。
-- 每次发布均重新构建两端，Go 内核使用 `-trimpath -buildvcs=false`。核对 Android 主应用及独立内核与上版签名一致，重新扫描包内容并生成校验文件。
+- 双端同步发布时重新构建两端，Go 内核使用 `-trimpath -buildvcs=false`。核对 Android 主应用及独立内核与上版签名一致，重新扫描包内容并生成校验文件。
 
 ## 隔离验证
 
@@ -55,6 +55,13 @@ git diff --check
 v1.0.0 的回归套件共 26 项，使用临时数据、模拟注册表和服务操作。真实内核仅用测试配置与本机 HTTP 站点验证。不要把 `smoke_backend.py` 当成同样隔离的测试，它会操作系统代理。
 
 尚需在独立 Windows 环境验证跨屏拖动、真实双 VPN 冲突和睡眠唤醒。当前出口检查针对开启时的 IPv4 路由，不覆盖所有分段路由，也未实现运行中自动换网卡。Android 真机不在本轮测试范围内。
+
+## Android v1.1.3 回归与发布
+
+- 详见 [Android 维护说明](android/README.md)。设置和分流规则均提供国内应用快捷绕过，默认关闭。RuntimePolicy.kt 按安装包名精确匹配，名单与手动设置分开。仅代理模式取差集，禁止空列表。检查应用范围改变后的 VPN 重建、失败回滚和清除恢复。首页区分本机累计、服务器快照和订阅用量。
+- 本次通过九组视口的 mobile.cjs、JVM 策略与备份测试、assembleRelease 和 lintRelease。Lint 有目标 API、编译 SDK 和 ChromeOS ABI 三条提示。重建 APK 与手机测试包解压内容逐项相同，发布使用原签名测试包。
+- 前轮隔离模拟器通过替代应用验证 UID 排除和恢复。编译高负载时出现无响应，单独复测未复现。用户反馈手机抖音恢复正常。扫码、换网、异常重连和不同厂商系统仍需持续真机覆盖。
+- 仅更新安卓时，发布目录使用新 Android 主包、已按 GitHub 摘要验证的原 Windows 和独立内核包。第 4 步两条命令均追加 `--android-release`，标签和校验文件跟随 Android，Windows 文件名保留实际版本。保留原名兼容附件，禁止改动运行目录。
 
 ## 发布流程
 
