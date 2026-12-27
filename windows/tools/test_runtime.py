@@ -37,6 +37,77 @@ class RuntimeTests(unittest.TestCase):
             _write=lambda k, v, t: self.reg.update({k: [v, t]}), _delete=lambda k: self.reg.pop(k, None)))
         self.addCleanup(self.b.shutdown)
 
+    def test_redirect_policy(self):
+        source = 'https://example.com/path'
+        self.assertEqual(backend._safe_redirect(source, '/file'), 'https://example.com/file')
+        for target in ('file:///invalid', 'http://example.com', 'https://user@example.com/'):
+            with self.assertRaises(ValueError):
+                backend._safe_redirect(source, target)
+
+    def test_invalid_subscription_never_downloaded_or_saved(self):
+        original = dict(id='test', name='before', url='https://example.org/')
+        self.b.index = dict(items=[original.copy()])
+        with patch.object(self.b, '_download_sub', side_effect=ValueError('unexpected')) as fetch:
+            for value in ('https://', 'https://:443', 'https://host:bad', 'https://host:65536',
+                          'https://host:0', 'https://host:', 'https://bad host/', 'https://[bad'):
+                self.assertFalse(self.b.import_profile_url(value)['ok'])
+                self.assertFalse(self.b.edit_profile('test', 'new', value)['ok'])
+                self.assertEqual(self.b._find('test'), original)
+            fetch.assert_not_called()
+        for value in ('https://example.org/a?key=x%2Fy', 'http://[::1]:8080/list'):
+            self.assertTrue(self.b.edit_profile('test', 'new', value)['ok'])
+
+    def test_late_download_cannot_overwrite_edited_subscription(self):
+        item = dict(id='test', name='n', source='url', url='https://example.org/old',
+                    file='test.yaml', userinfo=dict(total=100), update_interval=12)
+        self.b.index = dict(items=[item])
+        target = paths.PROFILES_DIR / 'test.yaml'
+        target.write_text('original')
+        def download(*a, **kw):
+            self.b.edit_profile('test', 'n', 'https://example.org/new')
+            return 'old', '', dict(total=500), 9
+        with patch.object(self.b, '_download_sub', download), patch.object(backend, '_parse_profile_text', return_value=('old', {})):
+            self.assertFalse(self.b.update_profile('test')['ok'])
+        self.assertEqual(target.read_text(), 'original')
+        self.assertNotIn('userinfo', item)
+        self.assertNotIn('update_interval', item)
+
+    def test_profile_listener_policy(self):
+        self.b.index = {'active': 'local', 'items': [{'id': 'local', 'file': 'test.yaml'}]}
+        source = paths.PROFILES_DIR / 'test.yaml'
+        raw = dict(proxies=[dict(name='local', type='direct')], rules=['MATCH,DIRECT'],
+                   dns=dict(listen='0.0.0.0:5053'), **{'external-controller-pipe': 'example',
+                   'external-controller-unix': 'local.sock', 'listeners': [{}]})
+        source.write_text(yaml.safe_dump(raw))
+        self.assertTrue(self.b._build_runtime_config()[0])
+        result = yaml.safe_load(paths.RUNTIME_CONFIG.read_bytes())
+        self.assertFalse({'listeners', 'external-controller-pipe', 'external-controller-unix'} & result.keys())
+        self.assertNotIn('listen', result['dns'])
+        self.assertEqual(yaml.safe_load(source.read_bytes()), raw)
+
+    def test_rejected_edit_keeps_original_profile(self):
+        item = dict(id='sample', name='before', url='https://example.com/list')
+        self.b.index = dict(active='sample', items=[item])
+        self.assertFalse(self.b.edit_profile('sample', 'after', 'invalid')['ok'])
+        self.assertEqual(item['name'], 'before')
+        self.assertTrue(self.b.edit_profile('sample', 'after', '')['ok'])
+        self.assertEqual(item['url'], 'https://example.com/list')
+
+    def test_local_quota(self):
+        import json
+        import os
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, LOCALAPPDATA=folder):
+            p = Path(folder) / 'ClashLite' / 'quota.json'
+            self.assertIsNone(backend._node_quota('example'))
+            p.parent.mkdir()
+            q = dict(node='example', month='2026-01', used=10, limit=100, warning_at=80, updated=1)
+            p.write_text(json.dumps(q))
+            self.assertIsNone(backend._node_quota('other'))
+            self.assertEqual(backend._node_quota('example')['used'], 10)
+            for invalid in ['{', 'null', json.dumps(dict(q, limit=0)), json.dumps(dict(q, used=-1))]:
+                p.write_text(invalid)
+                self.assertIsNone(backend._node_quota('example'))
+
     def test_proxy(self):
         path = paths.SYSPROXY_BACKUP
         original = self.reg.copy()

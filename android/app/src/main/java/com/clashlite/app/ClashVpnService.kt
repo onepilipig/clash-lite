@@ -33,6 +33,7 @@ class ClashVpnService : VpnService() {
     private var dupFd: Int = -1
     @Volatile
     private var running = false
+    @Volatile
     private var netCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -124,24 +125,30 @@ class ClashVpnService : VpnService() {
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                 .build()
             val cb = object : ConnectivityManager.NetworkCallback() {
+                private var selected: Network? = null
+
                 override fun onAvailable(network: Network) {
+                    if (netCallback !== this) return
                     try {
-                        setUnderlyingNetworks(arrayOf(network))
+                        if (setUnderlyingNetworks(arrayOf(network))) selected = network
                     } catch (e: Exception) {
                         Log.w(TAG, "setUnderlyingNetworks 失败: ${e.message}")
                     }
                 }
 
                 override fun onLost(network: Network) {
+                    if (netCallback !== this || selected != network) return
+                    selected = null
                     try {
                         setUnderlyingNetworks(null)
                     } catch (_: Exception) {
                     }
                 }
             }
-            cm.registerNetworkCallback(req, cb)
             netCallback = cb
+            cm.registerNetworkCallback(req, cb)
         } catch (e: Exception) {
+            netCallback = null
             Log.w(TAG, "注册网络切换监听失败: ${e.message}")
         }
     }
@@ -171,13 +178,7 @@ class ClashVpnService : VpnService() {
                     } catch (_: Exception) {
                     }
                 }
-                // 白名单为空时退回排除自身，避免全部应用断网或环路
-                if (added == 0) {
-                    try {
-                        b.addDisallowedApplication(packageName)
-                    } catch (_: Exception) {
-                    }
-                }
+                check(validAppSelection(mode, added)) { "没有可代理的应用，请重新选择" }
             }
             "blacklist" -> {
                 try {

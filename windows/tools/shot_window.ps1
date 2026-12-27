@@ -1,5 +1,5 @@
 # 截取指定标题窗口（临时置顶后屏幕抓取，无需抢焦点）
-param([string]$Title = 'Clash Lite', [string]$Out = 'D:\data\clash-lite\mockups\verify\app.png')
+param([string]$Title = 'Clash Lite', [string]$Out = (Join-Path $PSScriptRoot '..\..\mockups\verify\app.png'))
 Add-Type -AssemblyName System.Drawing
 Add-Type @"
 using System;
@@ -27,6 +27,7 @@ Write-Output "rect: $($r.Left),$($r.Top) ${w}x${h2} visible=$([W32]::IsWindowVis
 $bmp = New-Object System.Drawing.Bitmap $w, $h2
 $g = [System.Drawing.Graphics]::FromImage($bmp)
 $g.CopyFromScreen($r.Left, $r.Top, 0, 0, $bmp.Size)
+[System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($Out))) | Out-Null
 $bmp.Save($Out, [System.Drawing.Imaging.ImageFormat]::Png)
 $g.Dispose(); $bmp.Dispose()
 # HWND_NOTOPMOST=-2

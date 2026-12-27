@@ -18,7 +18,7 @@ $map = @{ Replace = @{
 Push-Location $src
 try {
     $env:CGO_ENABLED='0'
-    go build -overlay $overlay -tags with_gvisor -ldflags "-s -w -X github.com/metacubex/mihomo/constant.Version=$Version" -o "$root/core/win/mihomo.exe" .
+    go build -trimpath -buildvcs=false -overlay $overlay -tags with_gvisor -ldflags "-s -w -X github.com/metacubex/mihomo/constant.Version=$Version" -o "$root/core/win/mihomo.exe" .
     if ($LASTEXITCODE) { throw 'Windows core build failed' }
     & "$root/core/win/mihomo.exe" lite-check
     if ($LASTEXITCODE) { throw 'TUN config check failed' }

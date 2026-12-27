@@ -105,6 +105,26 @@ FAKE_IP_FILTER = [
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
+def _valid_subscription_url(value):
+    if not value or any(c.isspace() or ord(c) < 32 or c == '\\' for c in value):
+        return False
+    try:
+        parts = urllib.parse.urlsplit(value)
+        return (parts.scheme in ('http', 'https') and bool(parts.hostname)
+                and not parts.netloc.endswith(':') and parts.port != 0)
+    except ValueError:
+        return False
+
+
+def _safe_redirect(source, location):
+    target = urllib.parse.urljoin(source, location)
+    parts = urllib.parse.urlsplit(target)
+    if (not _valid_subscription_url(target) or parts.username is not None
+            or (urllib.parse.urlsplit(source).scheme == 'https' and parts.scheme != 'https')):
+        raise ValueError('已拒绝不安全的重定向')
+    return target
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -132,6 +152,28 @@ def _is_admin():
         return bool(ctypes.windll.shell32.IsUserAnAdmin())
     except Exception:
         return False
+
+
+def _node_quota(node):
+    """Optional local byte counters, written atomically by a separate monitor."""
+    root = os.environ.get('LOCALAPPDATA')
+    if not node or not root:
+        return None
+    try:
+        with (Path(root) / 'ClashLite' / 'quota.json').open('rb') as f:
+            data = json.loads(f.read(4096))
+        if not isinstance(data, dict) or data.get('node') != node:
+            return None
+        fields = ('used', 'limit', 'warning_at', 'updated')
+        if any(type(data[k]) is not int or not 0 <= data[k] < 2**53 for k in fields):
+            return None
+        if not 0 < data['warning_at'] < data['limit'] or not 0 < data['updated'] <= time.time() + 60:
+            return None
+        if not re.fullmatch(r'[0-9]{4}-(0[1-9]|1[0-2])', data['month']):
+            return None
+        return {k: data[k] for k in (*fields, 'month')}
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return None
 
 
 def _last_delay(proxy_obj):
@@ -742,9 +784,13 @@ class Backend:
             return False, '订阅内容不是有效的 Clash 配置（缺少 proxies）'
         cfg = dict(base)
         for k in ('port', 'socks-port', 'redir-port', 'tproxy-port', 'listener', 'listeners',
+                  'external-controller-unix', 'external-controller-pipe', 'external-controller-cors',
                   'external-controller-tls', 'external-ui', 'external-ui-url', 'external-ui-name',
                   'tun', 'mixed-port'):
             cfg.pop(k, None)
+        if isinstance(cfg.get('dns'), dict):
+            cfg['dns'] = dict(cfg['dns'])
+            cfg['dns'].pop('listen', None)
         cfg['mixed-port'] = int(self.settings['mixed_port'])
         cfg['allow-lan'] = bool(self.settings['allow_lan'])
         cfg['bind-address'] = '*' if self.settings['allow_lan'] else '127.0.0.1'
@@ -1299,6 +1345,7 @@ class Backend:
             'service_latest': self._service_versions[1],
             'profile': profile,
             'current_node': cur,
+            'node_quota': _node_quota(cur['name']) if cur and mode != 'direct' else None,
             'traffic': {
                 'up': tr.get('up', 0), 'down': tr.get('down', 0),
                 'up_rate': tr.get('up_rate', 0), 'down_rate': tr.get('down_rate', 0),
@@ -1595,7 +1642,7 @@ class Backend:
                             loc = e.headers.get('Location')
                             e.close()
                             if loc and hops < 5:
-                                cur = urllib.parse.urljoin(cur, loc)
+                                cur = _safe_redirect(cur, loc)
                                 hops += 1
                                 continue
                             raise ValueError('重定向过多')
@@ -1862,7 +1909,7 @@ class Backend:
                     loc = e.headers.get('Location')
                     e.close()
                     if loc and hops < 4:
-                        cur = urllib.parse.urljoin(cur, loc)
+                        cur = _safe_redirect(cur, loc)
                         hops += 1
                         continue
                     raise ValueError('重定向过多')
@@ -1932,8 +1979,8 @@ class Backend:
 
     def import_profile_url(self, url, name='', use_proxy=None):
         url = (url or '').strip()
-        if not re.match(r'^https?://', url, re.I):
-            return {'ok': False, 'error': '订阅链接需以 http:// 或 https:// 开头'}
+        if not _valid_subscription_url(url):
+            return {'ok': False, 'error': '请检查订阅链接的协议、主机和端口'}
         try:
             text, cd, ui, iv = self._download_sub(url, use_proxy=use_proxy)
         except ValueError as e:
@@ -1966,7 +2013,8 @@ class Backend:
             return {'ok': False, 'error': f'导入失败: {e}'}
 
     def update_profile(self, pid, use_proxy=None):
-        item = self._find(pid)
+        with self._lock:
+            item = dict(self._find(pid) or {})
         if not item:
             return {'ok': False, 'error': '订阅不存在'}
         if item.get('source') != 'url' or not item.get('url'):
@@ -1987,6 +2035,8 @@ class Backend:
             cur = self._find(pid)
             if not cur:
                 return {'ok': False, 'error': '订阅不存在'}
+            if cur.get('url') != item['url'] or cur.get('source') != 'url':
+                return {'ok': False, 'error': '订阅链接已变更，请重新更新'}
             target = paths.PROFILES_DIR / cur['file']
             old_text = target.read_text(encoding='utf-8', errors='ignore') if target.exists() else ''
             old_meta = dict(cur)
@@ -2018,12 +2068,15 @@ class Backend:
             item = self._find(pid)
             if not item:
                 return {'ok': False, 'error': '订阅不存在'}
-            item['name'] = name
             if url:
-                if not re.match(r'^https?://', url, re.I):
-                    return {'ok': False, 'error': '订阅链接需以 http:// 或 https:// 开头'}
+                if not _valid_subscription_url(url):
+                    return {'ok': False, 'error': '请检查订阅链接的协议、主机和端口'}
+                if item.get('url') != url:
+                    item.pop('userinfo', None)
+                    item.pop('update_interval', None)
                 item['url'] = url
                 item['source'] = 'url'
+            item['name'] = name
             self._save_index()
         return {'ok': True}
 

@@ -246,8 +246,8 @@ const S = {
   nodeSearch: '',
   nodeSort: 'default',   // default | delay | name
   hideTimeout: false,
-  testing: {},           // group -> true
-  testingNode: {},       // node name -> true
+  testing: Object.create(null),           // group -> true
+  testingNode: Object.create(null),       // node name -> true
   connSearch: '',
   connTab: 'active',     // active | closed
   connSort: 'default',   // default | down | time
@@ -268,7 +268,7 @@ function toast(msg, err) {
   if (!w) return;
   const d = document.createElement('div');
   d.className = 'toast' + (err ? ' err' : '');
-  d.textContent = msg;
+  d.textContent = err ? String(msg).replace(/https?:\/\/[^\s]+/gi, maskUrl) : msg;
   w.appendChild(d);
   setTimeout(() => { d.style.opacity = '0'; d.style.transition = 'opacity .25s'; setTimeout(() => d.remove(), 260); }, err ? 4200 : 2200);
 }
@@ -294,18 +294,19 @@ const TITLES = {
 
 function mountShell() {
   const isWin = PLAT === 'win';
+  document.body.classList.toggle('android', IS_AND);
   const wctl = isWin
     ? '<div class="wctl" id="wctl"><button id="wMin" title="最小化">' + I.min + '</button><button id="wMax" title="最大化">' + I.max + '</button><button class="x" id="wClose" title="关闭">' + I.x + '</button></div>'
     : '';
   document.getElementById('app').outerHTML =
     '<div class="app" id="app">' +
       '<div class="side">' +
-        '<div class="brand"><div class="logo">' + I.logo + '</div><div><b>Clash Lite</b><small>' + (PLAT === 'android' ? 'v0.1 · Android' : 'v0.1 · Windows') + '</small></div></div>' +
+        '<div class="brand"><div class="logo">' + I.logo + '</div><div><b>Clash Lite</b><small>' + (PLAT === 'android' ? 'Android' : 'Windows') + '</small></div></div>' +
         '<div class="nav" id="nav">' + NAV.map(n => '<button class="nav-item" data-nav="' + n[0] + '">' + I[n[2]] + '<span>' + n[1] + '</span></button>').join('') + '</div>' +
         '<div class="side-foot" id="sideFoot"><div class="row"><span class="dot" id="sideDot"></span><span id="sideTitle">内核启动中</span></div><small id="sideSub">…</small></div>' +
       '</div>' +
       '<div class="main">' +
-        '<div class="tbar pywebview-drag-region"><div class="tt"><span id="pageTitle"></span><small id="pageSub"></small></div>' + wctl + '</div>' +
+        '<div class="tbar pywebview-drag-region"><div class="tt"><span id="pageTitle"></span><small id="pageSub"></small></div><div class="extras"><button data-open="rules">' + I.rules + '规则</button><button data-open="logs">' + I.logs + '日志</button></div>' + wctl + '</div>' +
         '<div class="content" id="content"></div>' +
       '</div>' +
     '</div>';
@@ -313,6 +314,7 @@ function mountShell() {
     const b = e.target.closest('[data-nav]');
     if (b) navigate(b.getAttribute('data-nav'));
   });
+  document.querySelectorAll('[data-open]').forEach(b => b.onclick = () => navigate(b.dataset.open));
   if (isWin) {
     document.getElementById('wMin').onclick = () => Bridge.call('win_minimize').catch(() => {});
     document.getElementById('wMax').onclick = () => Bridge.call('win_maximize').catch(() => {});
@@ -322,6 +324,7 @@ function mountShell() {
 
 function paintSide() {
   const st = S.state; if (!st) return;
+  document.querySelector('.brand small').textContent = (IS_AND ? 'Android' : 'Windows') + (st.app_version ? ' · v' + st.app_version : '');
   document.getElementById('sideDot').className = 'dot' + (st.core_running ? '' : ' off');
   document.getElementById('sideTitle').textContent = st.core_running ? '内核运行中' : '内核未运行';
   const tunTag = (!IS_AND && st.settings && st.settings.tun_mode) ? ' · TUN' : '';
@@ -330,7 +333,10 @@ function paintSide() {
 
 /* ================= navigation ================= */
 function navigate(page) {
+  if (!Object.prototype.hasOwnProperty.call(PAGES, page)) return;
   S.page = page;
+  document.querySelectorAll('[data-open]').forEach(b => b.classList.toggle('active', b.dataset.open === page));
+  document.getElementById('app').dataset.page = page;
   document.querySelectorAll('#nav .nav-item').forEach(b => b.classList.toggle('active', b.getAttribute('data-nav') === page));
   const t = TITLES[page] || ['', ''];
   document.getElementById('pageTitle').textContent = t[0];
@@ -355,8 +361,10 @@ function enterOverview(c) {
   c.innerHTML =
     '<div class="page">' +
       '<div class="card hero">' +
+        '<svg class="wave" aria-hidden="true" viewBox="0 0 800 160" preserveAspectRatio="none">' +
+        Array.from({length: 17}, (_, i) => '<path d="M0 ' + (134 + i * 4) + ' C270 ' + (240 - i * 10) + ' 310 ' + (-115 + i * 11) + ' 518 ' + (60 + i * 5) + ' S730 ' + (140 - i * 7) + ' 850 ' + (4 + i * 3) + '"/>').join('') + '</svg>' +
         '<div class="hero-l">' +
-          '<button class="bigswitch" id="heroSwitch" title="' + (IS_AND ? '开关 VPN 代理' : '开关系统代理') + '"><i></i></button>' +
+          '<button class="bigswitch" id="heroSwitch" title="' + (IS_AND ? '开关 VPN 代理' : '开关系统代理') + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v10M6.4 5.5a9 9 0 1 0 11.2 0"/></svg></button>' +
           '<div><div class="hero-t" id="heroTitle">…</div><div class="hero-s" id="heroSub">…</div></div>' +
         '</div>' +
         '<div class="seg" id="modeSeg"><button data-mode="rule">规则</button><button data-mode="global">全局</button><button data-mode="direct">直连</button></div>' +
@@ -374,6 +382,7 @@ function enterOverview(c) {
           '<div class="tr-rates"><div class="r"><span class="arrow dn">↓</span><b id="trDown">0 KB/s</b></div><div class="r"><span class="arrow up">↑</span><b id="trUp">0 KB/s</b></div><span class="mut" style="font-size:11.5px;margin-left:auto">最近 60 秒</span></div>' +
           '<div class="chart" id="chartBox"></div>' +
           '<div class="tr-totals" id="trTotals"></div>' +
+          '<div id="nodeQuota" class="node-quota" hidden><div><b></b><span></span></div><progress max="1"></progress><small></small></div>' +
         '</div>' +
       '</div>' +
       '<div class="grid4">' +
@@ -384,10 +393,25 @@ function enterOverview(c) {
       '</div>' +
     '</div>';
 
-  document.getElementById('heroSwitch').onclick = toggleSystemProxy;
+  document.getElementById('heroSwitch').onclick = async () => {
+    if (!S.state || S.changingProxy) return;
+    if (!S.state.profile) return navigate('subs');
+    if (S.state.core_running) return toggleSystemProxy();
+    S.changingProxy = true;
+    paintOverview();
+    try {
+      const r = await act(() => Bridge.call('restart_core'));
+      if (r && !r.ok) toast(r.error || '内核启动失败', true);
+      await loadProxies();
+    } finally {
+      S.changingProxy = false;
+      await refreshState();
+    }
+  };
   document.getElementById('stSysSwitch').onclick = toggleSystemProxy;
   document.getElementById('toNodes').onclick = () => {
-    if (S.state && S.state.mode === 'global') S.group = 'GLOBAL';
+    if (!S.state?.profile) return navigate('subs');
+    S.group = S.state.current_node?.group || null;
     navigate('nodes');
   };
   document.getElementById('modeSeg').addEventListener('click', e => {
@@ -430,17 +454,23 @@ function paintOverview() {
   const sw = document.getElementById('heroSwitch');
   if (!sw) return;
 
+  const connected = running && (sys || tunOn);
+  const action = !st.profile ? '导入订阅' : !running ? '启动内核' :
+    (sys ? '关闭' : '开启') + (IS_AND ? ' VPN' : '系统代理');
   sw.classList.toggle('on', sys);
-  sw.disabled = !running;
-  document.getElementById('heroTitle').textContent = !running ? '内核未运行' : ((sys || tunOn) ? '代理已开启' : '代理已关闭');
-  const listenHost = (st.settings && st.settings.allow_lan) ? '0.0.0.0' : '127.0.0.1';
-  document.getElementById('heroSub').textContent = !running
-    ? '请在设置页检查内核或重启内核'
-    : (IS_AND
-        ? (sys ? (MODE_LABEL[st.mode] || st.mode) + ' · VPN 代理已接管全局流量'
-               : (MODE_LABEL[st.mode] || st.mode) + ' · VPN 代理未开启（可手动设置 ' + listenHost + ':' + st.mixed_port + '）')
-        : (sys ? (MODE_LABEL[st.mode] || st.mode) + ' · 系统代理 127.0.0.1:' + st.mixed_port + (tunOn ? ' + TUN' : '')
-               : (MODE_LABEL[st.mode] || st.mode) + (tunOn ? ' · TUN 虚拟网卡已开启' : ' · 系统代理未开启（可手动设置 ' + listenHost + ':' + st.mixed_port + '）')));
+  sw.disabled = !!S.changingProxy;
+  sw.title = action;
+  sw.setAttribute('aria-label', action);
+  sw.setAttribute('aria-pressed', String(sys));
+  sw.closest('.hero').classList.toggle('connected', connected);
+  document.getElementById('heroTitle').textContent = S.changingProxy ? '正在切换…' :
+    !st.profile ? '添加第一个订阅' : !running ? '内核未运行' : sys ?
+    (IS_AND ? 'VPN 已开启' : '系统代理已开启') : tunOn ? '仅 TUN 已开启' : '代理未开启';
+  document.getElementById('heroSub').textContent = !st.profile ? '点击左侧按钮导入链接或文件' :
+    !running ? '点击左侧按钮重新启动' : !sys ? (tunOn ? '系统代理已关闭 · TUN 仍在运行' : '点击左侧按钮连接') :
+    st.mode === 'direct' ? '直连模式 · 流量不经过代理节点' :
+    IS_AND ? (st.mode === 'rule' ? '按规则分流' : '全局代理') :
+      (tunOn ? 'TUN 已开启 · ' : '') + '本地端口 ' + st.mixed_port;
 
   document.querySelectorAll('#modeSeg [data-mode]').forEach(b => {
     b.classList.toggle('on', b.getAttribute('data-mode') === st.mode);
@@ -448,7 +478,7 @@ function paintOverview() {
   });
 
   /* current node */
-  const cn = st.current_node;
+  const cn = st.mode === 'direct' ? null : st.current_node;
   const grp = currentGroupData();
   const cnName = document.getElementById('cnName');
   const cnGroup = document.getElementById('cnGroup');
@@ -461,13 +491,14 @@ function paintOverview() {
       (pending ? '' : '<button class="btn sm" data-test-node="' + esc(cn.name) + '">重测</button>') + '<span class="mut">' + esc(cn.type || '') + '</span>';
   } else {
     cnGroup.textContent = '—';
-    cnName.textContent = st.profile ? '尚未选择节点' : '尚未导入订阅';
+    cnName.textContent = !st.profile ? '尚未导入订阅' : st.mode === 'direct' ? '直连 · 不经过代理节点' : '尚未选择节点';
     cnMeta.innerHTML = '';
   }
 
   /* quick switch rows */
   const list = document.getElementById('cnList');
-  if (grp && grp.items) {
+  document.getElementById('toNodes').innerHTML = (st.profile ? '切换节点 ' : '导入订阅 ') + I.arrow;
+  if (st.profile && st.mode !== 'direct' && grp && grp.items) {
     const others = grp.items.filter(it => !it.selected && it.delay != null && it.delay > 0 && it.delay < 110);
     const rest = grp.items.filter(it => !it.selected && !others.includes(it) && it.delay != null && it.delay > 0);
     const untested = grp.items.filter(it => !it.selected && it.delay == null);
@@ -477,12 +508,24 @@ function paintOverview() {
       '<button class="cn-row" data-group="' + esc(grp.name) + '" data-name="' + esc(it.name) + '"' + disAttr + '><span class="tag">' + esc(regionOf(it.name)) + '</span><span class="nm">' + esc(it.name) + '</span>' + latBadge(it.delay) + '</button>'
     ).join('');
     if (!picks.length && grp.items.length > 1) list.innerHTML = '<div class="mut">暂无可用备选节点，可前往节点页重新测速</div>';
-    document.getElementById('cnFoot').textContent = '共 ' + grp.items.length + ' 个节点 · ' + (grp.selectable ? '点击快速切换' : '该分组由内核自动选择');
+    document.getElementById('cnFoot').textContent = '共 ' + grp.items.length + ' 个节点 · ' + (grp.selectable ? '手动选择' : '自动选择');
   } else {
     list.innerHTML = '';
     document.getElementById('cnFoot').textContent = st.profile ? '' : '去「订阅」页导入一个配置';
   }
 
+  const quotaBox = document.getElementById('nodeQuota');
+  renderNodeQuota(quotaBox, st.node_quota);
+  if (!st.node_quota && st.profile?.userinfo?.total > 0) {
+    const ui = st.profile.userinfo;
+    const used = Number(ui.upload || 0) + Number(ui.download || 0);
+    quotaBox.hidden = false;
+    quotaBox.dataset.level = used >= ui.total ? 'bad' : used >= ui.total * 0.9 ? 'warn' : 'normal';
+    quotaBox.querySelector('b').textContent = '订阅剩余 ' + fmtBytes(Math.max(0, ui.total - used));
+    quotaBox.querySelector('span').textContent = ui.expire ? fmtDate(ui.expire) + ' 到期' : '订阅提供方统计';
+    quotaBox.querySelector('progress').value = Math.min(1, used / ui.total);
+    quotaBox.querySelector('small').textContent = '已用 ' + fmtBytes(used) + ' / ' + fmtBytes(ui.total) + ' · 随订阅更新';
+  }
   /* traffic */
   const tr = st.traffic || {};
   document.getElementById('trDown').textContent = fmtRate(tr.down_rate);
@@ -508,7 +551,28 @@ function paintOverview() {
   document.getElementById('stSys').textContent = sys ? '已开启' : '未开启';
   const ssw = document.getElementById('stSysSwitch');
   ssw.classList.toggle('on', sys);
-  ssw.disabled = !running;
+  ssw.disabled = !running || !!S.changingProxy;
+  ssw.setAttribute('aria-label', IS_AND ? 'VPN 代理' : '系统代理');
+  ssw.setAttribute('aria-pressed', String(sys));
+}
+
+function renderNodeQuota(box, q) {
+  box.hidden = !q;
+  if (!q) return;
+  const gb = n => (n / 1e9).toFixed(2).replace(/\.00$/, '');
+  const stale = Date.now() - q.updated * 1000 > 5400000 || new Date().toISOString().slice(0, 7) !== q.month;
+  const blocked = q.used >= q.limit;
+  const warn = q.used >= q.warning_at;
+  const d = new Date(q.updated * 1000);
+  const pad = n => String(n).padStart(2, '0');
+  box.dataset.level = blocked ? 'bad' : warn || stale ? 'warn' : 'normal';
+  box.querySelector('b').textContent = (stale ? '上次记录 · ' : '') +
+    (blocked ? '已达停用线' : '距停用还剩 ' + gb(q.limit - q.used) + ' GB');
+  box.querySelector('span').textContent = (stale ? '待更新 · ' : '') +
+    pad(d.getMonth() + 1) + '/' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ' 同步';
+  box.querySelector('progress').value = Math.min(1, q.used / q.limit);
+  box.querySelector('small').textContent = q.month + ' 收发合计 ' + gb(q.used) + ' GB · ' +
+    gb(q.warning_at) + ' GB 预警 · ' + gb(q.limit) + ' GB 停用';
 }
 
 function paintChart(points) {
@@ -543,25 +607,33 @@ function paintChart(points) {
 
 /* ================= actions ================= */
 async function toggleSystemProxy() {
-  if (!S.state) return;
+  if (!S.state || S.changingProxy || !S.state.core_running) return;
   const target = !S.state.system_proxy;
-  const r = await act(() => Bridge.call('set_system_proxy', target));
-  if (r) {
-    if (r.ok) toast(r.system_proxy ? (IS_AND ? 'VPN 代理已开启' : '系统代理已开启') : (IS_AND ? 'VPN 代理已关闭' : '系统代理已关闭'));
-    else toast(r.error || '设置失败', true);
+  S.changingProxy = true;
+  paintOverview();
+  try {
+    const r = await act(() => Bridge.call('set_system_proxy', target));
+    if (r && !r.ok) toast(r.error || '设置失败', true);
+    else if (r) toast((IS_AND ? 'VPN' : '系统代理') + (r.system_proxy ? '已开启' : '已关闭'));
+  } finally {
+    S.changingProxy = false;
+    await refreshState();
+    paintOverview();
   }
-  await refreshState();
 }
 async function setMode(mode) {
-  if (!S.state || S.state.mode === mode) return;
+  if (!S.state || S.state.mode === mode || S.changingMode) return;
+  S.changingMode = true;
   const r = await act(() => Bridge.call('set_mode', mode));
+  S.changingMode = false;
+  if (r && !r.ok) toast(r.error || '切换失败', true);
   if (r && r.ok) toast('已切换到' + MODE_LABEL[mode]);
   await refreshState();
   if (S.page === 'nodes') paintNodesGrid();
 }
 async function selectNode(group, name) {
   const key = group + '::' + name;
-  if (S.selecting[key]) return;
+  if (Object.keys(S.selecting).some(k => S.selecting[k])) return;
   S.selecting[key] = true;
   try {
     const r = await Bridge.call('select_proxy', group, name);
@@ -852,11 +924,15 @@ function enterConns(c) {
   });
   document.getElementById('connActionBtn').onclick = async () => {
     if (S.connTab === 'closed') {
+      if (!window.confirm('清空所有已关闭连接的记录？')) return;
       const r = await act(() => Bridge.call('clear_closed_connections'));
-      if (r) { toast('已清空历史连接'); await refreshConns(); }
+      if (r?.ok) { toast('已清空历史连接'); await refreshConns(); }
+      else if (r) toast(r.error || '清空失败', true);
     } else {
+      if (!window.confirm('关闭所有活动连接？正在进行的下载和通话会中断。')) return;
       const r = await act(() => Bridge.call('close_all_connections'));
-      if (r) { toast('已关闭全部连接'); await refreshConns(); }
+      if (r?.ok) { toast('已关闭全部连接'); await refreshConns(); }
+      else if (r) toast(r.error || '关闭失败', true);
     }
   };
   document.getElementById('connBody').addEventListener('click', async e => {
@@ -1127,6 +1203,7 @@ function enterLogs(c) {
   });
   document.getElementById('logRefresh').onclick = () => refreshLogs(true);
   document.getElementById('logClear').onclick = async () => {
+    if (!window.confirm('清空本地日志？')) return;
     const r = await act(() => Bridge.call('clear_logs'));
     if (r && r.ok) { S.logs = []; paintLogs(); toast('日志已清空'); }
   };
@@ -1180,6 +1257,7 @@ async function loadProfiles() {
   S.profiles = await act(() => Bridge.call('get_profiles'));
 }
 function paintSubs(c) {
+  if (S.page !== 'subs') return;
   const data = S.profiles || { profiles: [] };
   const list = data.profiles || [];
   const active = list.find(p => p.active);
@@ -1188,7 +1266,7 @@ function paintSubs(c) {
   const editBoxHtml = p => (S.editingProfile === p.id)
     ? '<div class="edit-box">' +
         '<input class="text-input" id="editName" placeholder="备注名" value="' + esc(p.name) + '">' +
-        '<input class="text-input" id="editUrl" placeholder="订阅链接（留空保持不变）" value="' + esc(p.url || '') + '">' +
+        '<input class="text-input" id="editUrl" type="password" autocomplete="new-password" placeholder="新订阅链接（留空保持不变）">' +
         '<div class="import-row" style="margin-top:2px">' +
           '<button class="btn primary sm" id="saveEditProf">保存</button>' +
           '<button class="btn sm" id="cancelEditProf">取消</button>' +
@@ -1201,7 +1279,7 @@ function paintSubs(c) {
         '<div class="card-h"><h3>当前订阅</h3><span class="pill pill-ok">使用中</span></div>' +
         '<div class="pf-name">' + esc(active.name) + '</div>' +
         '<div class="pf-meta">' + (active.source === 'url' ? '订阅链接' : '本地文件') + ' · ' + active.node_count + ' 个节点' + (active.provider_count ? ' · ' + active.provider_count + ' 节点集' : '') + ' · ' + active.rule_count + ' 条规则' + ((S.state && S.state.settings && S.state.settings.simple_rules) ? '（已启用极简规则）' : '') + '</div>' +
-        '<div class="pf-meta mut">更新于 ' + fmtTime(active.updated_at) + (active.url ? '<span title="' + esc(active.url) + '"> · ' + esc(maskUrl(active.url)) + '</span>' : '') + '</div>' +
+        '<div class="pf-meta mut">更新于 ' + fmtTime(active.updated_at) + (active.url ? '<span> · ' + esc(maskUrl(active.url)) + '</span>' : '') + '</div>' +
         renderUserinfo(active.userinfo) +
         editBoxHtml(active) +
         '<div class="pf-actions">' +
@@ -1213,13 +1291,13 @@ function paintSubs(c) {
       '</div>'
     : '<div class="card">' +
         '<div class="card-h"><h3>当前订阅</h3></div>' +
-        '<div class="empty" style="padding:18px 4px">还没有订阅，右侧「导入新订阅」或选择本地 .yaml 文件开始</div>' +
+        '<div class="empty" style="padding:18px 4px">粘贴订阅链接或选择本地 YAML 文件后即可使用</div>' +
       '</div>';
 
   const importCard =
     '<div class="card">' +
       '<div class="card-h"><h3>导入新订阅</h3></div>' +
-      '<input class="text-input" id="subUrl" placeholder="粘贴订阅链接，例如 https://example.com/subscribe?token=…" autocomplete="off">' +
+      '<input class="text-input" id="subUrl" type="password" placeholder="粘贴订阅链接，例如 https://example.com/subscribe?token=…" autocomplete="off">' +
       '<input class="text-input" id="subName" placeholder="备注名（可选）" autocomplete="off" style="margin-top:8px">' +
       '<div class="import-row">' +
         '<button class="btn primary" id="importUrl">从链接导入</button>' +
@@ -1300,7 +1378,7 @@ function paintSubs(c) {
   }
 }
 function maskUrl(u) {
-  try { const x = new URL(u); return x.host; } catch (e) { return String(u).slice(0, 28); }
+  try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.host : '链接已隐藏'; } catch (e) { return '链接已隐藏'; }
 }
 async function refreshSubsView() {
   await loadProfiles();
@@ -1343,6 +1421,7 @@ async function selectProfile(id) {
   await refreshSubsView();
 }
 async function deleteProfile(id) {
+  if (!window.confirm('删除此订阅及其本地配置？删除当前订阅可能中断连接。')) return;
   const r = await act(() => Bridge.call('delete_profile', id));
   if (r) {
     if (r.ok) { toast('已删除'); await loadProxies(); await refreshState(); }
@@ -1352,16 +1431,26 @@ async function deleteProfile(id) {
 }
 
 /* ================= settings ================= */
+function geoPillsHtml() {
+  return (S.geoFiles || []).map(f =>
+    f.exists
+      ? '<span class="pill pill-ok">' + esc(f.name) + ' · ' + fmtBytes(f.size) + '</span>'
+      : '<span class="pill pill-ghost">' + esc(f.name) + ' · 未安装</span>'
+  ).join('');
+}
 function enterSettings(c) {
   paintSettings(c);
+  const pills = c.querySelector('.geo-pills');
   Bridge.call('get_geodata_status').then(r => {
     if (r && Array.isArray(r.files)) {
+      if (!pills?.isConnected) return;
       S.geoFiles = r.files;
-      if (S.page === 'settings') paintSettings(c);
+      pills.innerHTML = geoPillsHtml();
     }
   }).catch(() => {});
 }
 function paintSettings(c) {
+  if (S.page !== 'settings') return;
   const st = S.state;
   if (!st) { c.innerHTML = '<div class="page"><div class="card"><div class="empty">加载中…</div></div></div>'; return; }
   const s = st.settings || {};
@@ -1409,11 +1498,7 @@ function paintSettings(c) {
         (S.appPickerOpen ? '<div class="app-picker" id="appPickerBody"></div>' : '') +
       '</div>';
 
-  const geoPills = (S.geoFiles || []).map(f =>
-    f.exists
-      ? '<span class="pill pill-ok">' + esc(f.name) + ' · ' + fmtBytes(f.size) + '</span>'
-      : '<span class="pill pill-ghost">' + esc(f.name) + ' · 未安装</span>'
-  ).join('');
+  const geoPills = geoPillsHtml();
 
   const openBtn = IS_AND ? '' : '<button class="btn" id="openData">打开</button>';
   c.innerHTML =
@@ -1444,22 +1529,25 @@ function paintSettings(c) {
           '<div style="display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px"><button class="btn sm" id="coreUpdate"' +
           (S.coreBusy ? ' disabled' : '') + '>' + coreAction + '</button>' +
           (st.core_tag ? '<button class="btn sm" id="coreReset"' + (S.coreBusy ? ' disabled' : '') + '>恢复内置</button>' : '') + '</div></div>' +
-        '<div class="srow"><div><b>Geo 规则数据库</b><div class="sb">支持 GEOIP / GEOSITE 现代分流规则，更新时自动走本地代理</div>' + (geoPills ? '<div class="geo-pills">' + geoPills + '</div>' : '') + '</div>' +
+        '<div class="srow"><div><b>Geo 规则数据库</b><div class="sb">支持 GEOIP / GEOSITE 现代分流规则，更新时自动走本地代理</div><div class="geo-pills">' + geoPills + '</div></div>' +
           '<button class="btn' + (S.updatingGeo ? ' spin' : '') + '" id="updateGeo"' + (S.updatingGeo ? ' disabled' : '') + '>' + I.refresh + (S.updatingGeo ? '更新中…' : '更新 Geo') + '</button></div>' +
         '<div class="srow"><div><b>数据目录</b><div class="sb">配置文件、日志与运行缓存</div></div>' +
           '<div style="display:flex;gap:8px;align-items:center"><span class="val" style="max-width:220px;overflow:hidden;text-overflow:ellipsis">' + esc(s.data_dir || '') + '</span>' + openBtn + '</div></div>' +
       '</div>' +
       '<div class="card">' +
         '<div class="card-h"><h3>关于</h3></div>' +
-        '<div class="srow"><div><b>Clash Lite</b><div class="sb">v' + esc(st.app_version || '0.1.2') + ' · 双端共用轻量界面</div></div><span class="val">' + (IS_AND ? 'Android 版' : 'Windows 桌面版') + '</span></div>' +
+        '<div class="srow"><div><b>Clash Lite</b><div class="sb">v' + esc(st.app_version || '—') + ' · 双端共用轻量界面</div></div><span class="val">' + (IS_AND ? 'Android 版' : 'Windows 桌面版') + '</span></div>' +
         '<div class="srow"><div><b>配置文件位置</b><div class="sb">订阅与设置都保存在数据目录，可整体备份迁移</div></div></div>' +
       '</div>' +
     '</div></div>';
 
   document.getElementById('swSys').onclick = toggleSystemProxy;
   document.getElementById('portApply').onclick = async () => {
-    const v = parseInt(document.getElementById('portInput').value, 10);
+    const raw = document.getElementById('portInput').value.trim();
+    const v = /^\d{4,5}$/.test(raw) ? Number(raw) : 0;
     if (!v || v < 1024 || v > 65535) { toast('端口需在 1024 ~ 65535 之间', true); return; }
+    if (v === Number(S.state.mixed_port)) return;
+    if (!window.confirm('修改端口会重启内核并短暂断开连接，继续吗？')) return;
     const r = await act(() => Bridge.call('set_port', v));
     if (r) { if (r.ok) { toast('端口已切换为 ' + v); await refreshState(); paintSettings(c); } else toast(r.error || '设置失败', true); }
   };
@@ -1476,6 +1564,7 @@ function paintSettings(c) {
     const el = document.getElementById(id);
     if (el) el.onclick = async () => {
       const cur = !!(S.state.settings && S.state.settings[key]);
+      if (!cur && key === 'allow_lan' && !window.confirm('允许同一局域网的设备使用此代理？请仅在可信网络开启。')) return;
       const r = await act(() => Bridge.call('set_setting', key, !cur));
       if (r) {
         if (r.ok) {
@@ -1585,6 +1674,7 @@ function paintSettings(c) {
   if (reset) reset.onclick = () => changeCore(true);
   document.getElementById('restartCore').onclick = async () => {
     const b = document.getElementById('restartCore');
+    if (S.state.core_running && !window.confirm('重启内核会短暂中断连接，继续吗？')) return;
     b.disabled = true; b.textContent = '重启中…';
     const r = await act(() => Bridge.call('restart_core'));
     if (r && r.ok) toast('内核已重启');
@@ -1675,6 +1765,7 @@ function paintAppPicker(c) {
     });
   }
   box.querySelector('#saveAppProxy').onclick = async () => {
+    if (S.appModeDraft === 'whitelist' && !S.appSelectedDraft.size) return toast('请至少选择一个已安装的应用', true);
     const r = await act(() => Bridge.call('set_app_proxy', S.appModeDraft, Array.from(S.appSelectedDraft)));
     if (r && r.ok) {
       toast('分应用代理设置已保存');
@@ -1688,20 +1779,39 @@ function paintAppPicker(c) {
 /* ================= live state ================= */
 let liveTimer = null;
 let liveInflight = false;
+let stateTicket = 0, proxyTicket = 0;
 async function loadProxies() {
-  S.proxies = await act(() => Bridge.call('get_proxies'));
+  const ticket = ++proxyTicket;
+  const result = await act(() => Bridge.call('get_proxies'));
+  if (ticket === proxyTicket && result) S.proxies = result;
 }
 async function refreshState() {
   try {
+    const ticket = ++stateTicket;
     const st = await Bridge.call('get_state');
-    if (!st) return;
+    if (!st || !st.settings || ticket !== stateTicket) return;
+    const previous = S.state;
     S.state = st;
+    if (previous && (previous.profile?.id !== st.profile?.id ||
+        previous.profile?.updated_at !== st.profile?.updated_at || previous.core_running !== st.core_running)) {
+      S.group = null;
+      S.proxies = null;
+      await loadProxies();
+      if (ticket !== stateTicket) return;
+      if (S.page === 'nodes') paintNodesShell();
+      if (S.page === 'subs' && !S.editingProfile && !document.getElementById('subUrl')?.value &&
+          !document.getElementById('subName')?.value && !document.getElementById('importViaProxy')?.checked) await refreshSubsView();
+    }
     if (st.settings && st.settings.theme) applyTheme(st.settings.theme);
     paintSide();
     if (S.page === 'overview') paintOverview();
     if (S.page === 'settings' && document.getElementById('restartCore')) {
       const sys = document.getElementById('swSys');
-      if (sys && !IS_AND) sys.classList.toggle('on', !!st.system_proxy);
+      if (sys) {
+        sys.classList.toggle('on', !!st.system_proxy);
+        sys.disabled = !st.core_running || !!S.changingProxy;
+        sys.setAttribute('aria-pressed', String(!!st.system_proxy));
+      }
       const tun = document.getElementById('swTun');
       if (tun && !tun.disabled && tun.classList.contains('on') !== !!st.settings.tun_mode) {
         paintSettings(document.getElementById('content'));
@@ -1724,7 +1834,7 @@ function startLive() {
         if (S.page === 'overview') paintOverview();
       }
       const cn = S.state && S.state.current_node;
-      if (S.page === 'overview' && S.state?.core_running && cn && !cn.delay &&
+      if (S.page === 'overview' && S.state?.mode !== 'direct' && S.state?.core_running && cn && !cn.delay &&
           !S.testing[cn.group] && !['DIRECT', 'REJECT', 'REJECT-DROP'].includes(cn.name) &&
           Date.now() - lastProbe >= 30000) testSingleNode(cn.name, true);
       if (S.page === 'conns') await refreshConns();
@@ -1745,16 +1855,25 @@ async function boot() {
   document.querySelectorAll('#nav .nav-item').forEach(b => b.classList.toggle('active', b.getAttribute('data-nav') === 'overview'));
   await refreshState();
   await loadProxies();
+  if (!S.state) throw new Error('无法读取内核状态，请重试');
   if (S.state?.tun_warning) toast(S.state.tun_warning, true);
   const initPage = Q.get('page');
-  navigate(PAGES[initPage] ? initPage : 'overview');
+  navigate(Object.prototype.hasOwnProperty.call(PAGES, initPage) ? initPage : 'overview');
   startLive();
 }
 
 window.addEventListener('DOMContentLoaded', () => {
   const start = () => boot().catch(e => {
     const app = document.getElementById('app');
-    if (app) app.textContent = '启动失败: ' + (e && e.message ? e.message : e);
+    if (app) {
+      app.className = 'loading';
+      app.textContent = '启动失败，请检查本地服务';
+      const retry = document.createElement('button');
+      retry.className = 'btn primary';
+      retry.textContent = '重新连接';
+      retry.onclick = start;
+      app.appendChild(retry);
+    }
   });
   if (PLAT === 'mock') {
     const sc = document.createElement('script');

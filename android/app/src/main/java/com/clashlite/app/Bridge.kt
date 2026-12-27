@@ -6,7 +6,9 @@ import org.json.JSONObject
 import java.util.concurrent.Executors
 
 class Bridge(private val activity: MainActivity) {
-    private val pool = Executors.newCachedThreadPool()
+    private val pool = Executors.newFixedThreadPool(4)
+
+    fun close() = pool.shutdown()
 
     /** 兼容同步调用接口。 */
     @JavascriptInterface
@@ -17,9 +19,13 @@ class Bridge(private val activity: MainActivity) {
     /** 非阻塞异步桥接接口：在后台线程池执行并通过 window.__onAndroidResult 回调，避免卡住 WebView 主线程。 */
     @JavascriptInterface
     fun callAsync(reqId: String, method: String, argsJson: String) {
-        pool.execute {
-            val payload = execute(method, argsJson)
-            activity.deliverBridgeResult(reqId, payload)
+        try {
+            pool.execute {
+                val payload = execute(method, argsJson)
+                activity.deliverBridgeResult(reqId, payload)
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            // The WebView was destroyed while a request was queued.
         }
     }
 

@@ -34,7 +34,8 @@ class ClashTileService : TileService() {
                     )
                 )
             } else {
-                @Suppress("DEPRECATION")
+                // API 24–33 only. The PendingIntent overload requires API 34.
+                @Suppress("DEPRECATION", "StartActivityAndCollapseDeprecated")
                 startActivityAndCollapse(open)
             }
             return

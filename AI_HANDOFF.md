@@ -2,14 +2,14 @@
 
 ## 接手时先确认
 
-本记录以 Windows v0.1.4 为基线。先运行 `git status -sb`、`git log -3 --oneline` 和 `git tag --sort=-version:refname`，对照 [发布页](https://github.com/onepilipig/clash-lite/releases) 确认实际进度。保留用户的未提交更改。安装与功能说明见 [README](README.md) 和 [功能使用文档](dist/功能使用文档.md)。
+本记录以 Windows v1.0.0 为基线。先运行 `git status -sb`、`git log -3 --oneline` 和 `git tag --sort=-version:refname`，对照 [发布页](https://github.com/onepilipig/clash-lite/releases) 确认实际进度。保留用户的未提交更改。安装与功能说明见 [README](README.md) 和 [功能使用文档](dist/功能使用文档.md)。
 
 | 组件 | 版本与入口 |
 |---|---|
-| Windows | v0.1.4，版本号在 `windows/paths.py`，入口为 `windows/main.py` |
-| Android | 主应用 v0.1.2，arm64-v8a。本次沿用原 APK，共享前端的改动在下次重新构建后生效 |
+| Windows | v1.0.0，版本号在 `windows/paths.py`，入口为 `windows/main.py` |
+| Android | 主应用 v1.0.0，版本码 5，arm64-v8a。已构建 Release 包，沿用历史 Android Debug 签名，未做 ARM 真机验证 |
 | 内核 | 内置 mihomo v1.19.35。独立内核包和主程序各自管理版本 |
-| Windows 服务 | ClashLiteTun，服务标记 v2。本次未改服务二进制 |
+| Windows 服务 | ClashLiteTun，服务标记 v2。服务协议未变，内核已移除本机编译路径 |
 
 ## 保护正在运行的客户端
 
@@ -26,6 +26,22 @@
 - **测速**　`windows/backend.py` 对照同一时间戳的分 URL 历史判断 HTTP 响应。批量测速只对失败节点补测。内核可能只返回通用错误，不能据此断定 DNS 失败或目标网站不可用。
 - **界面**　`web/app.js` 由两端共用。检查新增桥接字段在旧版 Android 上缺失时的行为。`windows/winframe.py` 使用独立 WinDLL 实例，避免全局修改 pywebview 的 SetWindowPos 参数类型。
 
+## v1.0.0 节点月用量
+
+- Windows 的 `_node_quota` 从本机用户目录读取可选文件，按当前节点名匹配，仅将校验过的数字和月份交给 `get_state`。字段、单位、路径与示例见[节点月用量](dist/使用说明.md#节点月用量)。不要把统计工具的 SSH 配置、密钥、运行缓存或真实节点信息放进仓库或安装包。
+- `web/app.js` 的 `renderNodeQuota` 在概览更新进度条和时间。测试无数据、同名匹配、直连、达到阈值、跨 UTC 月及超过 90 分钟未更新。不同订阅若节点重名，可能显示同一份统计。Android 不读取 Windows 用量缓存。两端均可回退显示订阅提供方的用量。
+- Windows 客户端只读缓存。统计、预警通知、超额停用及每月恢复由外部工具负责。缓存缺失时先检查写入程序和文件时间，不要重启代理或修改系统网络。
+- 发布前检查 Git 跟踪、暂存和包内文件，使用相对路径和虚构测试数据。截图也要检查。不要在日志输出检测到的凭据或将用户运行目录用作构建输出。
+
+## 双端回归记录
+
+- 两端共享 `web`，修改后将 app.js、app.css、index.html 同步到 Android 的 `app/src/main/assets/web`。不要打包 mock.js。Android 小屏顶部保留规则和日志，底栏五项。
+- 外部订阅须确认后再导入。两端限制下载重定向和额外监听配置，拒绝编辑时保留原订阅。Android 的 WebView 只载入打包页面，VPN 授权和文件选择仍需设备验证。
+- Android 主应用用 `gradlew.bat :app:assembleDebug :app:lintDebug`。用于独立内核包的禁用 Kotlin 标准库参数不可用于主程序。使用 JVM 单独编译运行 RuntimePolicy.kt 和 tools/RuntimePolicyTest.kt，默认 Gradle 单测任务没有测试源。
+- 订阅更新写入前复核来源地址，换链接时清除原用量和更新间隔。Android 仅代理所选时须至少一个有效应用，授权与选文件的超时回调不得影响下一次请求。
+- 已安装 Chrome 和 playwright-core 时运行 `node tests/ui.cjs`，用模拟桥接验证 320、360、390、890、1120 像素宽度下的七个页面。真机待测项包括 VPN 授权取消、锁屏唤醒、快速设置磁贴、分应用策略和多网络切换。
+- 每次发布均重新构建两端，Go 内核使用 `-trimpath -buildvcs=false`。核对 Android 主应用及独立内核与上版签名一致，重新扫描包内容并生成校验文件。
+
 ## 隔离验证
 
 在 Windows 仓库根目录，准备好 README 中的依赖、内核和离线库后运行以下命令。
@@ -36,7 +52,7 @@ python -B windows/tools/test_runtime.py
 git diff --check
 ```
 
-v0.1.4 的回归套件共 20 项，使用临时数据、模拟注册表和服务操作。真实内核仅用测试配置与本机 HTTP 站点验证。不要把 `smoke_backend.py` 当成同样隔离的测试，它会操作系统代理。
+v1.0.0 的回归套件共 26 项，使用临时数据、模拟注册表和服务操作。真实内核仅用测试配置与本机 HTTP 站点验证。不要把 `smoke_backend.py` 当成同样隔离的测试，它会操作系统代理。
 
 尚需在独立 Windows 环境验证跨屏拖动、真实双 VPN 冲突和睡眠唤醒。当前出口检查针对开启时的 IPv4 路由，不覆盖所有分段路由，也未实现运行中自动换网卡。Android 真机不在本轮测试范围内。
 

@@ -75,6 +75,8 @@ def _extract_clash_scheme_url():
         if arg.lower().startswith('clash://'):
             try:
                 u = urllib.parse.urlsplit(arg)
+                if u.hostname != 'install-config':
+                    continue
                 qs = urllib.parse.parse_qs(u.query)
                 sub_url = (qs.get('url') or [''])[0]
                 sub_name = (qs.get('name') or [''])[0]
@@ -83,6 +85,21 @@ def _extract_clash_scheme_url():
             except Exception:
                 pass
     return None, None
+
+
+def _confirm_import(backend, url, name):
+    try:
+        source = urllib.parse.urlsplit(url)
+        if source.scheme not in ('http', 'https') or not source.hostname or source.username is not None:
+            return
+        host = source.hostname.encode('idna').decode('ascii')
+        if any(ord(c) < 33 or c in '/\\%' for c in host):
+            return
+    except (ValueError, UnicodeError):
+        return
+    text = f'来源 {source.scheme}://{host}\n请确认你信任该来源。导入可能切换当前代理。'
+    if ctypes.windll.user32.MessageBoxW(None, text, '导入外部订阅？', 0x134) == 6:
+        backend.import_profile_url(url, name)
 
 
 def _notify_running_instance(sub_url=None, sub_name=None) -> bool:
@@ -313,7 +330,7 @@ def main():
         startup.result()
 
     if sub_url:
-        threading.Thread(target=lambda: backend.import_profile_url(sub_url, sub_name or ''), daemon=True).start()
+        threading.Thread(target=lambda: _confirm_import(backend, sub_url, sub_name or ''), daemon=True).start()
 
     hidden = bool(backend.settings.get('start_hidden')) and '--show' not in sys.argv and not sub_url
     if hidden:
@@ -332,7 +349,7 @@ def main():
     backend._on_status_change = tray.sync_status
     ipc = _IpcServer(
         on_show=tray._show,
-        on_import=lambda u, n: backend.import_profile_url(u, n),
+        on_import=lambda u, n: _confirm_import(backend, u, n),
     )
     ipc.start()
 

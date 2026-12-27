@@ -18,37 +18,27 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import org.json.JSONObject
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 class MainActivity : Activity() {
     companion object {
         @Volatile
-        var current: MainActivity? = null
-            private set
+        private var currentRef = java.lang.ref.WeakReference<MainActivity>(null)
+        val current: MainActivity? get() = currentRef.get()
         private const val TAG = "ClashLite"
-        private const val REQ_VPN = 1001
-        private const val REQ_PICK = 1002
         private const val REQ_NOTIF = 1003
     }
 
     private lateinit var web: WebView
+    private lateinit var bridge: Bridge
     private var safeTopDp = 0
     private var safeBottomDp = 0
-    private val pickLock = Any()
-    @Volatile
-    private var pendingPick: CountDownLatch? = null
-    @Volatile
-    private var pickResult: JSONObject? = null
-    @Volatile
-    private var pendingVpn: CountDownLatch? = null
-    @Volatile
-    private var vpnGranted = false
+    private val pendingPick = RequestSlot<() -> JSONObject>()
+    private val pendingVpn = RequestSlot<Boolean>()
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        current = this
+        currentRef = java.lang.ref.WeakReference(this)
         Core.init(applicationContext)
 
         web = WebView(this)
@@ -56,7 +46,9 @@ class MainActivity : Activity() {
         val s = web.settings
         s.javaScriptEnabled = true
         s.domStorageEnabled = true
-        s.allowFileAccess = true
+        s.allowFileAccess = false
+        s.allowContentAccess = false
+        s.blockNetworkLoads = true
         @Suppress("DEPRECATION")
         s.allowFileAccessFromFileURLs = false
         @Suppress("DEPRECATION")
@@ -67,7 +59,7 @@ class MainActivity : Activity() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val u = request.url.toString()
                 // 只允许本地打包页面，防止外部页面获得 AndroidBridge 能力
-                return !(u.startsWith("file:///android_asset/") || u == "about:blank")
+                return u.substringBefore("#") != "file:///android_asset/web/index.html"
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -77,11 +69,12 @@ class MainActivity : Activity() {
         }
         web.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(cm: ConsoleMessage): Boolean {
-                Log.d(TAG, "JS: ${cm.message()} (${cm.sourceId()}:${cm.lineNumber()})")
+                // Do not copy page content or subscription details to logcat.
                 return true
             }
         }
-        web.addJavascriptInterface(Bridge(this), "AndroidBridge")
+        bridge = Bridge(this)
+        web.addJavascriptInterface(bridge, "AndroidBridge")
         web.setOnApplyWindowInsetsListener { v, insets ->
             val density = resources.displayMetrics.density.coerceAtLeast(1f)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -116,12 +109,30 @@ class MainActivity : Activity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         val data = intent?.data ?: return
-        if (!data.scheme.equals("clash", ignoreCase = true)) return
-        val subUrl = data.getQueryParameter("url") ?: return
-        val subName = data.getQueryParameter("name") ?: ""
-        if (subUrl.isNotBlank()) {
-            Log.i(TAG, "收到 clash:// 订阅导入请求")
-            Core.importProfileUrl(subUrl, subName)
+        if (!data.isHierarchical || !data.scheme.equals("clash", true) ||
+            !data.host.equals("install-config", true)) return
+        val subUrl = data.getQueryParameter("url")?.trim() ?: return
+        val subName = data.getQueryParameter("name").orEmpty().take(64)
+        val site = runCatching { java.net.URI(subUrl) }.getOrNull() ?: return
+        if (site.scheme?.lowercase() !in listOf("http", "https") || site.host.isNullOrBlank() ||
+            site.userInfo != null) return
+        runOnUiThread {
+            if (isDestroyed || isFinishing) return@runOnUiThread
+            android.app.AlertDialog.Builder(this)
+                .setTitle("导入外部订阅？")
+                .setMessage("来源 ${site.scheme}://${site.host}\n请确认你信任该来源。导入可能切换当前代理。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("导入") { _, _ ->
+                    Thread({
+                        val result = Core.importProfileUrl(subUrl, subName)
+                        runOnUiThread {
+                            if (!isDestroyed && !isFinishing) {
+                                val msg = if (result.optBoolean("ok")) "订阅已导入" else "导入失败，请检查订阅"
+                                android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }, "clash-import").start()
+                }.show()
         }
     }
 
@@ -136,7 +147,16 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        if (current === this) current = null
+        if (current === this) currentRef.clear()
+        pendingPick.close()
+        pendingVpn.close()
+        if (::web.isInitialized) {
+            web.removeJavascriptInterface("AndroidBridge")
+            if (::bridge.isInitialized) bridge.close()
+            web.stopLoading()
+            (web.parent as? android.view.ViewGroup)?.removeView(web)
+            web.destroy()
+        }
         super.onDestroy()
     }
 
@@ -180,26 +200,19 @@ class MainActivity : Activity() {
     fun requestVpnStart(): Boolean {
         val prep: Intent? = VpnService.prepare(this)
         if (prep != null) {
-            val latch = CountDownLatch(1)
-            pendingVpn = latch
-            vpnGranted = false
+            val code = pendingVpn.begin() ?: return false
             runOnUiThread {
+                if (!pendingVpn.active(code)) return@runOnUiThread
                 try {
                     @Suppress("DEPRECATION")
-                    startActivityForResult(prep, REQ_VPN)
-                } catch (e: Exception) {
-                    Log.e(TAG, "无法打开 VPN 授权界面: ${e.message}")
-                    latch.countDown()
+                    startActivityForResult(prep, code)
+                } catch (_: Exception) {
+                    pendingVpn.complete(code, false)
                 }
             }
-            val ok = try {
-                latch.await(120, TimeUnit.SECONDS)
-            } catch (_: InterruptedException) {
-                false
-            }
-            pendingVpn = null
-            if (!ok || !vpnGranted) return false
+            if (pendingVpn.await(code, 120) != true) return false
         }
+        if (current !== this) return false
         runOnUiThread { requestNotificationPermission() }
         return try {
             val svc = Intent(this, ClashVpnService::class.java).setAction(ClashVpnService.ACTION_START)
@@ -246,42 +259,24 @@ class MainActivity : Activity() {
     // ---------------- profile file picker ----------------
 
     fun pickProfileFileBlocking(): JSONObject {
-        val latch = CountDownLatch(1)
-        synchronized(pickLock) {
-            if (pendingPick != null) {
-                return JSONObject().put("ok", false).put("error", "已有文件选择窗口")
-            }
-            pendingPick = latch
-            pickResult = null
-        }
+        val code = pendingPick.begin()
+            ?: return JSONObject().put("ok", false).put("error", "已有文件选择窗口或界面已关闭")
         runOnUiThread {
+            if (!pendingPick.active(code)) return@runOnUiThread
             try {
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
                     .addCategory(Intent.CATEGORY_OPENABLE)
                     .setType("*/*")
                 @Suppress("DEPRECATION")
-                startActivityForResult(intent, REQ_PICK)
-            } catch (e: Exception) {
-                Log.e(TAG, "打开文件选择器失败: ${e.message}")
-                finishPick(JSONObject().put("ok", false).put("error", "无法打开文件选择器: ${e.message}"))
+                startActivityForResult(intent, code)
+            } catch (_: Exception) {
+                pendingPick.complete(code) { JSONObject().put("ok", false).put("error", "无法打开文件选择器") }
             }
         }
-        val ok = try {
-            latch.await(180, TimeUnit.SECONDS)
-        } catch (_: InterruptedException) {
-            false
-        }
-        synchronized(pickLock) {
-            pendingPick = null
-        }
-        if (!ok) return JSONObject().put("ok", false).put("error", "选择文件超时")
-        return pickResult ?: JSONObject().put("canceled", true)
-    }
-
-    private fun finishPick(result: JSONObject) {
-        val latch = synchronized(pickLock) { pendingPick }
-        pickResult = result
-        latch?.countDown()
+        val applyResult = pendingPick.await(code, 180)
+            ?: return JSONObject().put("ok", false).put("error", "选择文件超时或界面已关闭")
+        if (current !== this) return JSONObject().put("canceled", true)
+        return applyResult()
     }
 
     private fun queryDisplayName(uri: Uri): String {
@@ -300,28 +295,25 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_VPN) {
-            vpnGranted = resultCode == RESULT_OK
-            pendingVpn?.countDown()
-            return
-        }
-        if (requestCode == REQ_PICK) {
+        if (pendingVpn.complete(requestCode, resultCode == RESULT_OK)) return
+        if (pendingPick.active(requestCode)) {
             if (resultCode != RESULT_OK || data?.data == null) {
-                finishPick(JSONObject().put("canceled", true))
+                pendingPick.complete(requestCode) { JSONObject().put("canceled", true) }
                 return
             }
             val uri = data.data!!
             Thread({
-                val res = try {
+                try {
                     val name = queryDisplayName(uri)
                     val bytes = contentResolver.openInputStream(uri)?.use { Core.readLimited(it, 8 * 1024 * 1024) }
                         ?: throw RuntimeException("无法读取文件")
                     if (bytes.size > 8 * 1024 * 1024) throw RuntimeException("文件过大（超过 8MB）")
-                    Core.importProfileText(name, String(bytes, Charsets.UTF_8))
-                } catch (e: Exception) {
-                    JSONObject().put("ok", false).put("error", "读取文件失败: ${e.message}")
+                    pendingPick.complete(requestCode) {
+                        Core.importProfileText(name, String(bytes, Charsets.UTF_8))
+                    }
+                } catch (_: Exception) {
+                    pendingPick.complete(requestCode) { JSONObject().put("ok", false).put("error", "文件读取失败，请检查权限和大小（最多 8 MB）") }
                 }
-                finishPick(res)
             }, "clash-pick").start()
         }
     }

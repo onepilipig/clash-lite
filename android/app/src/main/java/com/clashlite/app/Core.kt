@@ -39,7 +39,8 @@ object Core {
     private val THEMES = setOf("light", "dark", "system")
     private val APP_PROXY_MODES = setOf("all", "blacklist", "whitelist")
     private val GROUP_TYPES = setOf("Selector", "URLTest", "Fallback", "LoadBalance", "Relay", "Compatible", "Pass")
-    private const val DELAY_URL = "http://www.gstatic.com/generate_204"
+    private const val DELAY_URL = "https://www.gstatic.com/generate_204"
+    private const val BACKUP_URL = "https://www.cloudflare.com/cdn-cgi/trace"
     private const val AUTO_UPDATE_INTERVAL = 24 * 3600L
 
     private val GEODATA_SOURCES = listOf(
@@ -51,6 +52,7 @@ object Core {
 
     private val STRIP_KEYS = listOf(
         "port", "socks-port", "redir-port", "tproxy-port", "listener", "listeners",
+        "external-controller-unix", "external-controller-pipe", "external-controller-cors",
         "external-controller-tls", "external-ui", "external-ui-url", "external-ui-name",
         "tun", "mixed-port", "interface-name", "routing-mark", "ebpf", "iptables", "ip6tables"
     )
@@ -445,6 +447,12 @@ object Core {
         val hist = p?.optJSONArray("history") ?: return null
         if (hist.length() == 0) return null
         val last = hist.optJSONObject(hist.length() - 1) ?: return null
+        val time = last.optString("time")
+        if (time.isNotEmpty()) for (url in listOf(DELAY_URL, BACKUP_URL)) {
+            val log = p.optJSONObject("extra")?.optJSONObject(url)?.optJSONArray("history") ?: continue
+            val entry = log.optJSONObject(log.length() - 1) ?: continue
+            if (entry.optString("time") == time) return entry.optInt("delay", 0)
+        }
         if (!last.has("delay") || last.isNull("delay")) return null
         return last.optInt("delay", 0)
     }
@@ -1534,6 +1542,10 @@ object Core {
             .put("delay", delay)
     }
 
+    private val appVersion by lazy {
+        appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName.orEmpty()
+    }
+
     fun getState(): JSONObject {
         synchronized(lock) {
             val st = settings
@@ -1568,6 +1580,7 @@ object Core {
             return JSONObject()
                 .put("core_tag", settings.optString("core_tag"))
                 .put("core_bundled", CorePack.BUNDLED)
+                .put("app_version", appVersion)
                 .put("core_running", running)
                 .put("core_version", if (running) coreVersion else "")
                 .put("mode", st.optString("mode", "rule"))
@@ -1664,7 +1677,7 @@ object Core {
 
     private fun testOne(name: String, url: String = DELAY_URL): Int {
         return try {
-            val q = "timeout=3000&url=${enc(url)}"
+            val q = "timeout=3000&url=${enc(url)}&expected=${if (url == DELAY_URL) 204 else 200}"
             val r = api("GET", "/proxies/${enc(name)}/delay?$q", null, 4500)
             r.optInt("delay", 0)
         } catch (_: Exception) {
@@ -1675,7 +1688,7 @@ object Core {
     fun testNodeDelay(name: String): JSONObject {
         return try {
             if (!coreAlive) return err("内核未运行")
-            val delay = testOne(name).takeIf { it > 0 } ?: testOne(name, "https://www.cloudflare.com/cdn-cgi/trace")
+            val delay = testOne(name).takeIf { it > 0 } ?: testOne(name, BACKUP_URL)
             refreshProxies()
             JSONObject().put("ok", true).put("delay", delay)
         } catch (e: Exception) {
@@ -1698,7 +1711,7 @@ object Core {
             // 优先使用 mihomo 原生分组并发测速接口
             var usedNative = false
             try {
-                val q = "timeout=3000&url=${enc(DELAY_URL)}"
+                val q = "timeout=3000&url=${enc(DELAY_URL)}&expected=204"
                 val res = api("GET", "/group/${enc(groupName)}/delay?$q", null, 8000)
                 if (res.length() > 0) {
                     for (n in names) delays.put(n, res.optInt(n, 0))
@@ -1706,10 +1719,14 @@ object Core {
                 }
             } catch (_: Exception) {
             }
-            if (!usedNative) {
-                val pool = Executors.newFixedThreadPool(8)
+            val retry = names.filter { delays.optInt(it, 0) <= 0 }
+            if (retry.isNotEmpty()) {
+                val pool = Executors.newFixedThreadPool(minOf(8, retry.size))
                 try {
-                    val futs = names.map { n -> pool.submit<Pair<String, Int>> { n to testOne(n) } }
+                    val futs = retry.map { n -> pool.submit<Pair<String, Int>> {
+                        val primary = if (usedNative) 0 else testOne(n)
+                        n to (primary.takeIf { it > 0 } ?: testOne(n, BACKUP_URL))
+                    } }
                     for (f in futs) {
                         val (n, d) = f.get()
                         delays.put(n, d)
@@ -1720,6 +1737,7 @@ object Core {
             }
             refreshProxies()
             return JSONObject().put("ok", true).put("delays", delays)
+                .put("failed", names.count { delays.optInt(it, 0) <= 0 })
         } catch (e: Exception) {
             return err("测速失败: ${e.message}")
         }
@@ -1904,7 +1922,7 @@ object Core {
                             val loc = conn.getHeaderField("Location")
                             conn.disconnect()
                             if (loc != null && hops < 5) {
-                                cur = URL(URL(cur), loc).toString()
+                                cur = safeRedirect(cur, loc)
                                 hops++
                                 continue
                             }
@@ -2030,6 +2048,9 @@ object Core {
             val p = pkgs.optString(i).trim()
             if (p.isNotEmpty() && p != appContext.packageName && seen.add(p)) clean.put(p)
         }
+        if (mode == "whitelist" && seen.none { pkg ->
+                runCatching { appContext.packageManager.getApplicationInfo(pkg, 0) }.isSuccess
+            }) return err("请至少选择一个已安装的应用")
         synchronized(lock) {
             settings.put("app_proxy_mode", mode)
             settings.put("app_proxy_list", clean)
@@ -2196,7 +2217,7 @@ object Core {
                     val loc = conn.getHeaderField("Location")
                     conn.disconnect()
                     if (loc != null && hops < 4) {
-                        cur = URL(URL(cur), loc).toString()
+                        cur = safeRedirect(cur, loc)
                         hops++
                         continue
                     }
@@ -2294,8 +2315,8 @@ object Core {
 
     fun importProfileUrl(urlIn: String, nameIn: String, useProxy: Boolean? = null): JSONObject {
         val url = urlIn.trim()
-        if (!Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(url)) {
-            return err("订阅链接需以 http:// 或 https:// 开头")
+        if (!validSubscriptionUrl(url)) {
+            return err("请检查订阅链接的协议、主机和端口")
         }
         val dl = try {
             download(url, useProxy)
@@ -2355,6 +2376,9 @@ object Core {
         }
         synchronized(lock) {
             val cur = findItem(pid) ?: return err("订阅不存在")
+            if (cur.optString("url") != url || cur.optString("source") != "url") {
+                return err("订阅链接已变更，请重新更新")
+            }
             val target = File(profilesDir, cur.optString("file"))
             val oldText = if (target.exists()) target.readText() else ""
             val oldSnapshot = JSONObject(cur.toString())
@@ -2396,14 +2420,18 @@ object Core {
         if (name.isEmpty()) return err("名称不能为空")
         synchronized(lock) {
             val item = findItem(pid) ?: return err("订阅不存在")
-            item.put("name", name)
             if (url.isNotEmpty()) {
-                if (!Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(url)) {
-                    return err("订阅链接需以 http:// 或 https:// 开头")
+                if (!validSubscriptionUrl(url)) {
+                    return err("请检查订阅链接的协议、主机和端口")
+                }
+                if (item.optString("url") != url) {
+                    item.remove("userinfo")
+                    item.remove("update_interval")
                 }
                 item.put("url", url)
                 item.put("source", "url")
             }
+            item.put("name", name)
             saveIndex()
         }
         return JSONObject().put("ok", true)

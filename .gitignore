@@ -3,6 +3,10 @@ data/
 # 本地导出的订阅可能含 WireGuard 私钥
 /dist/**/*.yaml
 /dist/**/*.yml
+/dist/**/*.conf
+/dist/**/quota.json
+*.pem
+*.key
 
 # 发布二进制（exe / apk / 绿色目录不入库，文档保留）
 /dist/*.exe
