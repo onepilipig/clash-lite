@@ -68,10 +68,14 @@ python -B -m PyInstaller --workpath "$stage/portable" --distpath "$stage/out" bu
 ```
 
 3. 仅压缩新生成的 ClashLite-Portable 目录，保留顶层目录和 _internal。检查两个 Windows 包均包含内核、界面及离线数据库，排除用户数据。
-4. 发布页的 latest 链接依赖以下五个固定文件名。若 Android 未升级，先与上一版 GitHub 附件摘要逐一比对，再复用 APK。为四个二进制包生成 SHA-256 清单。
-   - `ClashLite.exe`
-   - `ClashLite-Portable.zip`
-   - `ClashLite-Android.apk`
-   - `ClashLite-Core-v1.19.35.apk`（内核升级时同步更新文件名和文档）
-   - `SHA256SUMS.txt`
-5. 获得发布授权后推送 main 和指向同一提交的附注标签。先上传到 Release 草稿，核对附件名称、大小和摘要，再公开为正式版。检查 latest、远端标签对应的提交、工作区及用户原有运行状态。
+4. 下载文件名必须包含版本号。将新构建的 `ClashLite.exe`、`ClashLite-Portable.zip`、`ClashLite-Android.apk` 和 `ClashLite-Core-vX.Y.Z.apk` 放入同一个隔离目录。独立内核使用实际内核版本。运行以下命令生成带版本号的副本、校验清单和 README 下载表，再执行只读校验。
+
+```powershell
+python -B tools/release_files.py "$stage/out" --write
+python -B tools/release_files.py "$stage/out"
+```
+
+5. 将 README 和使用说明中的版本更新一并提交。单文件版、便携 ZIP 和 Android 主应用使用客户端版本，ZIP 内的 ClashLite.exe 保留原名。发布附件采用脚本列出的五个文件，链接固定到对应发布标签。保留旧版无版本号下载入口时，同时提供同内容的原名副本和对应校验清单。
+6. 获得发布授权后推送 main 和指向同一提交的附注标签。先上传到 Release 草稿，核对附件名称、大小和摘要，再公开为正式版。检查 latest、远端标签对应的提交、工作区及用户原有运行状态。
+
+发布后逐一访问 README 下载链接，核对附件名称、大小和 GitHub 返回的 SHA-256，确保与本地文件一致。

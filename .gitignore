@@ -12,6 +12,8 @@ data/
 /dist/*.exe
 /dist/*.apk
 /dist/ClashLite-Portable.zip
+/dist/ClashLite-Portable-v*.zip
+/dist/SHA256SUMS-v*.txt
 /dist/SHA256SUMS.txt
 /dist/ClashLite-Portable/
 
