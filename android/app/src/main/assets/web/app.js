@@ -585,7 +585,7 @@ function menu() {
         ),
     )
     .join('');
-  const status = state.system_proxy ? dot + '已连接 · ' + esc(currentName()) : '未连接';
+  const status = state.system_proxy ? linkLabel() + ' · ' + esc(currentName()) : '未连接';
   overlay.innerHTML =
     btn('dismiss', '', '', 'shade', '关闭') +
     `<div class="drawer"><div class="between" style="margin:6px 10px">${brand}${icon('dismiss', 'close', '关闭')}</div><div class="flex green" style="margin:9px 15px 20px"><span class="truncate">${status}</span></div>${links}<div class="theme"><div class="mut">外观主题</div>${tabs(
@@ -687,6 +687,15 @@ const setHtml = (id, html) => {
     e._html = html;
   }
 };
+function linkLabel() {
+  const labels = {ok:'外网可用',checking:'正在检测',recovering:'正在重连',failed:'外网检测失败',
+    unselected:'请检查代理出口',offline:'等待网络',disabled:'VPN 已开启',direct:'直连模式'};
+  const key = state.mode === 'direct' ? 'direct' : state.link_state;
+  const warn = ['failed','unselected','offline'].includes(key);
+  const tag = warn ? '<i class="dot" style="background:#e58922"></i>' :
+    ['checking','recovering'].includes(key) ? '<i class="dot" style="background:#5588ee"></i>' : dot;
+  return tag + (labels[key] || 'VPN 已开启');
+}
 function paintHome() {
   if (!$('homeNode')) return;
   const on = state.system_proxy,
@@ -696,7 +705,7 @@ function paintHome() {
     direct = state.mode === 'direct',
     changing = busy === 'power';
   $('switch').className = changing ? 'loading' : on ? 'online' : 'offline';
-  setHtml('summary', changing ? '处理中…' : on ? dot + '已连接' : p ? '未连接' : '添加订阅');
+  setHtml('summary', changing ? '处理中…' : on ? linkLabel() : p ? '未连接' : '添加订阅');
   const t = Math.max(0, Math.floor(state.connected_seconds || 0));
   setHtml(
     'timer',
@@ -1280,6 +1289,7 @@ function drawSettings() {
         ['themes', 'sun', '外观主题', themeTitles[themeKeys.indexOf(settings.theme)]],
         ['toggle', 'power', '启动时自动连接', !!settings.auto_start, 'auto_start'],
         ['toggle', 'sync', '断线自动重连', !!settings.reconnect, 'reconnect'],
+        ['toggle', 'pulse', '外网可用性检测', settings.health_check !== false, 'health_check'],
       ],
     ],
     [
@@ -1288,6 +1298,7 @@ function drawSettings() {
         ['domestic', 'bolt', '国内常用应用绕过', quickSummary()],
         ['apps', 'apps', '分应用代理', appSummary()],
         ['dns', 'globe', 'DNS 设置', dnsTitle()],
+        ['toggle', 'globe', 'Google Play 下载兼容', settings.play_assist !== false, 'play_assist'],
         ['toggle', 'wifi', 'IPv6', !!settings.ipv6, 'ipv6'],
         ['toggle', 'link', '允许局域网访问', !!settings.allow_lan, 'allow_lan'],
       ],
@@ -1485,11 +1496,13 @@ async function diagnostics() {
   };
   modal(
     '网络诊断',
+    (state.play_direct ? '<p class="note danger">Play 出口为直连或不可用，请进入节点页检查分组选择。</p>' : '') +
+      (state.link_checked ? '<p class="note">最近外网检测 · '+new Date(state.link_checked).toLocaleTimeString()+'</p>' : '') +
     box(
       Object.entries(checks)
         .map(([k, v]) => row('pulse', v, '<span id="diag-' + k + '">等待</span>'))
         .join(''),
-    ) + '<p class="note">检测当前路径的可达性，无法判断 Play 商店的下载队列。关闭后停止后续检测。</p>',
+    ) + '<p class="note">下载站响应不能代表商店队列。请确认商店、Play 服务及下载管理器未被绕过。关闭后停止后续检测。</p>',
   );
   const el = overlay.lastChild;
   for (const k of Object.keys(checks)) {
@@ -1597,8 +1610,9 @@ function go(p) {
       }
     });
 }
-async function mode(m) {
-  if (m === state.mode) return true;
+async function mode(m, simple = null) {
+  if (m === state.mode && (simple == null || simple === !!settings.simple_rules)) return true;
+  let restore = null;
   if (!state.core_running) throw Error('请先导入订阅并启动内核');
   if (m === 'global') {
     groups = (await request('get_proxies')).groups;
@@ -1612,10 +1626,16 @@ async function mode(m) {
         return false;
       }
       if (!confirm('全局出口未选代理，使用 ' + n + ' 作为全局出口？')) return false;
+      restore = g.now;
       await request('select_proxy', g.name, n);
     }
   }
-  await request('set_mode', m);
+  try {
+    await request('set_mode', m, simple);
+  } catch (e) {
+    if (restore) await request('select_proxy','GLOBAL',restore).catch(()=>{});
+    throw e;
+  }
   groupName = '';
   return true;
 }
@@ -1800,9 +1820,8 @@ async function act(op, v) {
     case 'policy':
       if (+v < 2 && settings.simple_rules !== (v === '1')) {
         if (!confirm('应用新的规则会重新加载内核，继续？')) return;
-        await request('set_setting', 'simple_rules', v === '1');
       }
-      if (!(await mode(['rule', 'rule', 'global', 'direct'][+v]))) return;
+      if (!(await mode(['rule', 'rule', 'global', 'direct'][+v], +v < 2 ? v === '1' : null))) return;
       msg = '已切换方案';
       break;
     case 'lookup':
@@ -1884,6 +1903,8 @@ async function act(op, v) {
       await request('set_option', 'dns_mode', v);
       break;
     case 'toggle':
+      if (v === 'play_assist' && !confirm('仅在规则模式补充 Google Play 域名，自动 DNS 会尝试通过所选代理解析下载站。应用设置将重载内核，继续？')) return;
+      if (v === 'health_check' && !settings.health_check && !confirm('连接期间会通过当前分流定期访问 Google 或 Cloudflare 检测地址，产生少量流量。继续？')) return;
       if (
         v === 'allow_lan' &&
         !settings[v] &&

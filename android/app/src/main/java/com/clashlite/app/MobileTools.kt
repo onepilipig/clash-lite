@@ -25,6 +25,24 @@ internal object MobileTools {
         }.getOrDefault("")
     }
 
+    // Force a fresh HTTPS connection through the active mixed port, with no redirects.
+    fun checkPath(port: Int): Boolean {
+        val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port))
+        return listOf("https://www.gstatic.com/generate_204","https://cp.cloudflare.com/generate_204").any { url ->
+            runCatching {
+                val conn = URL(url).openConnection(proxy) as HttpURLConnection
+                try {
+                    conn.connectTimeout = 4000
+                    conn.readTimeout = 4000
+                    conn.useCaches = false
+                    conn.instanceFollowRedirects = false
+                    conn.setRequestProperty("Connection","close")
+                    conn.responseCode == 204
+                } finally { conn.disconnect() }
+            }.getOrDefault(false)
+        }
+    }
+
     fun diagnose(name: String): JSONObject {
         val out = JSONObject()
         val state = Core.getState()

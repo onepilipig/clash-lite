@@ -27,8 +27,8 @@ android {
         applicationId = if (coreOnly) "com.clashlite.core" else "com.clashlite.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = if (coreOnly) coreVersion.split(".").fold(0) { n, v -> n * 1000 + v.toInt() } else 10
-        versionName = if (coreOnly) coreVersion else "1.1.3"
+        versionCode = if (coreOnly) coreVersion.split(".").fold(0) { n, v -> n * 1000 + v.toInt() } else 11
+        versionName = if (coreOnly) coreVersion else "1.1.4"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }

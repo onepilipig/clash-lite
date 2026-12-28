@@ -5,6 +5,40 @@ import java.nio.file.Files
 
 // 与 RuntimePolicy.kt 和 LocalBackup.kt 一起编译，在 JVM 上运行，无需设备。
 fun main() {
+    val watch = LinkWatch()
+    watch.reset(0)
+    val stale = watch.epoch
+    watch.pause("offline")
+    check(!watch.result(stale, 2000, true, true, true) && watch.status == "offline")
+    watch.invalidate(3000)
+    fun probe(at:Long, ok:Boolean = false, visible:Boolean = true, auto:Boolean = true) =
+        watch.result(watch.epoch,at,ok,visible,auto)
+    check(!probe(5000) && watch.due == 17000L)
+    check(probe(17000) && watch.status == "recovering")
+    check(!probe(22000) && !probe(34000))
+    check(!probe(94000) && probe(154000))
+    check(!probe(159000) && !probe(171000) && !probe(281000))
+    check(probe(1100000))
+    watch.reset(0)
+    check(!probe(2000,true) && watch.due == 122000L)
+    check(!probe(122000,true,false) && watch.due == 722000L)
+    check(!probe(722000) && !probe(734000,auto=false) && watch.status == "failed")
+    watch.invalidate(735000)
+    check(!probe(737000) && !probe(749000,true) && watch.status == "ok")
+    val group = mapOf("name" to "Example", "type" to "select")
+    for (name in listOf("DIRECT","REJECT","Missing","PASS")) {
+        val profile = mapOf("proxy-groups" to listOf(group),"rules" to listOf("MATCH,$name"))
+        check(defaultTarget(profile,false) == null)
+        check(defaultTarget(profile,true) == "Example")
+    }
+    check(defaultTarget(mapOf("proxies" to listOf(mapOf("type" to "direct","name" to "Bypass"))),true) == null)
+    val baseRules = listOf("DOMAIN-SUFFIX,google.com,DIRECT","GEOIP,CN,DIRECT","MATCH,Example")
+    val filled = withPlayRoutes(baseRules,"Example")
+    check(filled.first() == baseRules.first() && filled.takeLast(2) == baseRules.takeLast(2))
+    check("DOMAIN-SUFFIX,gvt1.com,Example" in filled && "DOMAIN-SUFFIX,play.google.com,Example" !in filled)
+    check(withPlayRoutes(baseRules,null) == baseRules && withPlayRoutes(baseRules,"DIRECT") == baseRules)
+    check(withPlayRoutes(filled,"Example") == filled)
+    println("PASS: health epochs, cooldowns, offline, manual controls, proxy targets and Play rules")
     val douyin = "com.ss.android.ugc.aweme"
     val lite = "com.ss.android.ugc.aweme.lite"
     val play = "com.android.vending"

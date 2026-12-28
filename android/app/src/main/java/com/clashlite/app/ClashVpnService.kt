@@ -9,6 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
 import android.net.VpnService
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.service.quicksettings.TileService
@@ -23,6 +25,39 @@ class ClashVpnService : VpnService() {
         const val ACTION_REBUILD = "com.clashlite.app.action.REBUILD"
         private const val CHANNEL_ID = "vpn_status"
         private const val NOTIF_ID = 1001
+    }
+
+    @Volatile private var listener: ConnectivityManager.NetworkCallback? = null
+    private fun watchNetwork() {
+        if (listener != null) return
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            private var current: Network? = null
+            override fun onAvailable(network: Network) {
+                if (listener !== this || current == network) return
+                current = network
+                Core.networkChanged(true)
+            }
+            override fun onLost(network: Network) {
+                if (listener !== this || current != network) return
+                current = null
+                Core.networkChanged(false)
+            }
+        }
+        listener = cb
+        runCatching {
+            Core.networkChanged(cm.activeNetwork != null)
+            cm.registerDefaultNetworkCallback(cb)
+        }.onFailure {
+            listener = null
+            Core.networkChanged(true)
+        }
+    }
+
+    private fun stopWatching() {
+        val cb = listener ?: return
+        listener = null
+        runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(cb) }
     }
 
     private var tun: ParcelFileDescriptor? = null
@@ -196,6 +231,7 @@ class ClashVpnService : VpnService() {
             dupFd = dup
             running = true
             Log.i(TAG, "VPN 已建立 raw=$raw -> fd=$dup")
+            watchNetwork()
             Core.onVpnEstablished(dup)
             requestTileSync()
         } catch (e: Exception) {
@@ -221,6 +257,7 @@ class ClashVpnService : VpnService() {
     }
 
     private fun stopVpn() {
+        stopWatching()
         val wasRunning = running
         val fdToRelease = dupFd
         running = false
@@ -243,6 +280,7 @@ class ClashVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        stopWatching()
         val wasRunning = running
         val fdToRelease = dupFd
         running = false

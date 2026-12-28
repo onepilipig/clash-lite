@@ -58,7 +58,7 @@ class Bridge(private val activity: MainActivity) {
             "select_proxy" -> Core.selectProxy(s(0), s(1))
             "test_delay" -> Core.testDelay(s(0))
             "test_node_delay" -> Core.testNodeDelay(s(0))
-            "set_mode" -> Core.setMode(s(0))
+            "set_mode" -> Core.setMode(s(0), if (args.isNull(1)) null else args.getBoolean(1))
             "get_providers" -> Core.getProviders()
             "update_provider" -> Core.updateProvider(s(0))
             "get_connections" -> Core.getConnections()

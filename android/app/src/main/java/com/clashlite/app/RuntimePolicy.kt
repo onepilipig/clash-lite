@@ -167,3 +167,113 @@ internal fun rotateLog(file: File) {
         log.setLength(0)
     }
 }
+
+// All times use elapsedRealtime. This policy never wakes the device.
+internal class LinkWatch {
+    var epoch = 0L
+        private set
+    var due = Long.MAX_VALUE
+        private set
+    var status = "idle"
+        private set
+    private var failures = 0
+    private var recoveries = 0
+    private var earliest = 0L
+    private var lastRepair = -1L
+
+    fun reset(now: Long) {
+        recoveries = 0
+        earliest = 0L
+        lastRepair = -1L
+        invalidate(now, 1500)
+    }
+
+    fun invalidate(now: Long, wait: Long = 2000) {
+        epoch++
+        failures = 0
+        status = "checking"
+        due = now + wait
+    }
+
+    fun pause(label: String) {
+        if (status != label) epoch++
+        status = label
+        due = Long.MAX_VALUE
+        failures = 0
+    }
+
+    fun result(token: Long, now: Long, success: Boolean, visible: Boolean, auto: Boolean): Boolean {
+        if (token != epoch) return false
+        if (success) {
+            status = "ok"
+            failures = 0
+            if (now - lastRepair > 900000) recoveries = 0
+            due = now + if (visible) 120000 else 600000
+            return false
+        }
+        status = "failed"
+        if (++failures < 2) {
+            due = now + 12000
+            return false
+        }
+        if (!auto || now < earliest) {
+            due = now + if (visible) 60000 else 300000
+            return false
+        }
+        if (recoveries >= 2) {
+            if (now - lastRepair < 900000) {
+                due = now + 300000
+                return false
+            }
+            recoveries = 0
+        }
+        recoveries++
+        lastRepair = now
+        earliest = now + 120000
+        invalidate(now, 5000)
+        status = "recovering"
+        return true
+    }
+}
+
+internal fun usableTarget(name: String) = name.isNotBlank() &&
+    name.uppercase() !in setOf("DIRECT","PASS","REJECT","REJECT-DROP","COMPATIBLE","GLOBAL") &&
+    name.none { it == ',' || it == '\r' || it == '\n' }
+
+internal fun defaultTarget(base: Map<String, Any?>, fallback: Boolean): String? {
+    val valid = listOf("proxy-groups","proxies").flatMap { key ->
+        (base[key] as? List<*>)?.mapNotNull {
+            val row = it as? Map<*,*> ?: return@mapNotNull null
+            if (row["type"]?.toString()?.uppercase() in listOf("REJECT","DIRECT","PASS","REJECT-DROP")) null
+            else (row["name"] as? String)?.takeIf(::usableTarget)
+        }.orEmpty()
+    }
+    val match = (base["rules"] as? List<*>)?.firstNotNullOfOrNull {
+        val parts = it.toString().split(',').map(String::trim)
+        if (parts[0].equals("MATCH",true)) parts.getOrNull(1) else null
+    }
+    return match?.takeIf { it in valid } ?: if (fallback) valid.firstOrNull() else null
+}
+
+// Keep explicit subscription choices. Fill gaps only for known Play endpoints.
+internal val playDomains = listOf("play.google.com","android.clients.google.com",
+    "android.apis.google.com","play.googleapis.com","clients3.google.com","dl.google.com",
+    "dl-ssl.google.com","gvt1.com","gvt2.com","gvt3.com","play-lh.googleusercontent.com",
+    "play-fe.googleapis.com","play-gamma.google.com","android.googleapis.com",
+    "googleplay.com","play-apps-download.googleusercontent.com")
+
+internal fun withPlayRoutes(rules: List<*>, target: String?): List<*> {
+    if (target == null || !usableTarget(target)) return rules
+    val parts = rules.map { it.toString().split(',',limit=3).map(String::trim) }
+    val pos = parts.indexOfFirst { it[0].uppercase() in listOf("GEOIP","GEOSITE","MATCH") }
+    if (pos < 0) return rules
+    val protected = parts.filter { it.size >= 3 && it[0].uppercase() in listOf("DOMAIN","DOMAIN-SUFFIX","DOMAIN-KEYWORD") }
+    val extra = playDomains.filterNot { host ->
+        protected.any {
+            val name = it[1].lowercase()
+            host == name || host.endsWith(".$name") || name.endsWith(".$host") ||
+                (it[0].equals("DOMAIN-KEYWORD",true) && host.contains(name))
+        }
+    }.map { "DOMAIN-SUFFIX,$it,$target" }
+    return rules.take(pos) + extra + rules.drop(pos)
+}

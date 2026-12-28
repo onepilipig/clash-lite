@@ -25,6 +25,10 @@ const { chromium } = require('playwright-core'),
           let r;
           if (window.fail === m) r = { ok: false, error: '模拟失败' };
           else if (m === 'set_option') r = { ok: true };
+          else if (m === 'set_setting') {
+            window.options = { ...window.options, [a[0]]: a[1] };
+            r = { ok: true };
+          }
           else if (m === 'set_app_proxy') {
             window.selection = { app_proxy_mode: a[0], app_proxy_list: a[1], domestic_bypass: a[2] };
             r = { ok: true };
@@ -51,16 +55,19 @@ const { chromium } = require('playwright-core'),
           else if (m === 'paste' || m === 'document') r = { text: 'https://example.invalid/sub' };
           else if (m === 'diagnose') r = { pass: true, ms: 92 };
           else r = await Mock.call(m, a);
+          if (m === 'set_mode' && r.ok && typeof a[1] === 'boolean') window.simpleRules = a[1];
           if (m === 'get_state') {
             Object.assign(r, {
-              app_version: '1.1.3',
+              app_version: '1.1.4',
               core_bundled: 'v1.19.35',
               connected_seconds: 3601,
               core_running: true,
             });
             Object.assign(
               r.settings,
-              { ipv6: true, reconnect: true, app_proxy_mode: 'all' },
+              { ipv6: true, reconnect: true, simple_rules: !!window.simpleRules, app_proxy_mode: 'all' },
+              { health_check: true, play_assist: true },
+              window.options || {},
               window.selection || {},
             );
             if (window.emptyProfile) r.profile = null;
@@ -200,6 +207,25 @@ const { chromium } = require('playwright-core'),
       }
     }
     await page('home');
+    const labels = await p.evaluate(() => {
+      const old = state;
+      state = { ...old, system_proxy: true, mode: 'rule' };
+      const result = ['offline', 'failed', 'recovering', 'ok', 'unselected'].map((status) => {
+        state.link_state = status;
+        paintHome();
+        return $('summary').innerText.trim();
+      });
+      state = old;
+      paintHome();
+      return result;
+    });
+    assert.deepEqual(labels, ['等待网络','外网检测失败','正在重连','外网可用','请检查代理出口']);
+    await page('rules');
+    for (const k of [1, 0]) {
+      await click('policy', k);
+      assert.deepEqual(await p.evaluate(() => calls.filter((x) => x[0] === 'set_mode').at(-1)), ['set_mode','rule',k === 1]);
+    }
+    await page('home');
     for (const k of [2, 1, 0]) {
       await click('mode', k);
       assert.equal(await p.evaluate(() => state.mode), ['rule', 'global', 'direct'][k]);
@@ -287,6 +313,12 @@ const { chromium } = require('playwright-core'),
     });
     await click('dns');
     await click('setDns', 'google');
+    for (const key of ['health_check','play_assist']) {
+      await click('toggle', key);
+      assert.equal(await p.evaluate((key) => settings[key], key), false);
+      await click('toggle', key);
+      assert.equal(await p.evaluate((key) => settings[key], key), true);
+    }
     await click('core');
     await click('dismiss');
     await click('backup');
