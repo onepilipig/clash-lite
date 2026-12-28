@@ -59,7 +59,7 @@ def _wait(handle, expected):
     raise OSError('等待 Windows 服务超时')
 
 
-def start(port, pid):
+def start(port, pid, apps=()):
     # Confirm the relay can use SOCKS before changing any routes.
     with socket.create_connection(('127.0.0.1', port), timeout=2) as conn:
         conn.sendall(b'\x05\x01\x00')
@@ -67,7 +67,7 @@ def start(port, pid):
             if stream.read(2) != b'\x05\x00':
                 raise OSError('本地 SOCKS 代理未就绪，服务模式需要本机免认证')
     with _service(0x10) as h:
-        args = (c.c_wchar_p * 3)(str(port), str(os.getpid()), str(pid))
+        args = (c.c_wchar_p * (3+len(apps)))(str(port), str(os.getpid()), str(pid), *apps)
         if not scm.StartServiceW(h, len(args), args):
             raise c.WinError(c.get_last_error())
         _wait(h, RUNNING)
@@ -120,6 +120,8 @@ def interface():
     # HardwareInterface is bit 0. Also reject software loopback and tunnels.
     if row.alias == NAME or not row.flags & 1 or row.kind in (24, 131) or row.tunnel:
         raise OSError(f'当前出口为虚拟网卡 {row.alias}，请检查其他 VPN 或 TUN 后重试')
+    if route_snapshot()[0] != row.alias:
+        raise OSError('出口网卡与默认路由不一致，请检查其他 VPN 或分段路由')
     return row.alias
 
 
@@ -190,3 +192,57 @@ def manage(install):
     _elevate(args)
     if status() != (STOPPED if install else 0):
         raise OSError('服务操作未完成，请检查服务状态')
+
+
+# netioapi.h MIB_IPFORWARD_ROW2 and MIB_IPINTERFACE_ROW through Metric.
+# Querying these local tables does not send probe packets or alter routing.
+class _Route(c.Structure):
+    _fields_ = [('luid', c.c_uint64), ('index', w.DWORD), ('family', w.WORD),
+                ('address', c.c_byte*26), ('prefix', w.BYTE), ('padding', c.c_byte*3),
+                ('gateway', c.c_byte*28), ('site', w.DWORD), ('valid', w.DWORD),
+                ('preferred', w.DWORD), ('metric', w.DWORD), ('rest', c.c_byte*16)]
+
+class _IpRow(c.Structure):
+    _fields_ = [('family', w.WORD), ('luid', c.c_uint64), ('index', w.DWORD),
+                ('properties', c.c_byte*128), ('metric', w.DWORD), ('rest', c.c_byte*72)]
+
+def _defaults():
+    api = c.windll.iphlpapi
+    ptr = c.c_void_p()
+    err = api.GetIpForwardTable2(0, c.byref(ptr))
+    if err:
+        raise c.WinError(err)
+    try:
+        count = w.DWORD.from_address(ptr.value).value
+        entries = (_Route * count).from_address(ptr.value+8)
+        for r in entries:
+            if r.prefix or not r.valid or r.family not in (socket.AF_INET,socket.AF_INET6):
+                continue
+            row = _interface_row(r.index)
+            if row.oper_status != 1 or row.alias == NAME:
+                continue
+            info = _IpRow(family=r.family, index=r.index)
+            err = api.GetIpInterfaceEntry(c.byref(info))
+            if err:
+                raise c.WinError(err)
+            yield r.family, r.metric+info.metric, row, bytes(r.gateway)
+    finally:
+        api.FreeMibTable(ptr)
+
+def route_snapshot():
+    routes = {}
+    for family, cost, row, gateway in _defaults():
+        physical = bool(row.flags & 1) and not row.tunnel and row.kind not in (24,131)
+        value = (cost,physical,row.alias,gateway)
+        if family not in routes or value < routes[family]:
+            routes[family] = value
+    for value in routes.values():
+        if not value[1]:
+            raise OSError('检测到其他虚拟出口，已暂停自动换网，请检查 VPN')
+    v4 = routes.get(socket.AF_INET)
+    v6 = routes.get(socket.AF_INET6)
+    if not v4:
+        raise OSError('未发现可用的 IPv4 默认路由')
+    if v6 and v4[2] != v6[2]:
+        raise OSError('IPv4 与 IPv6 使用不同网卡，请核对出口')
+    return v4[2],v4[3],v6 and v6[3]

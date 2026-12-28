@@ -3,13 +3,16 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	C "github.com/metacubex/mihomo/constant"
@@ -35,8 +38,8 @@ func runLiteCommand() {
 	case "lite-install", "lite-remove", "lite-update":
 		err = manageService(os.Args)
 	case "lite-check":
-		fmt.Println("ClashLiteTun/revision=2;")
-		_, err = executor.ParseWithBytes(relayConfig(7897))
+		fmt.Println("ClashLiteTun/revision=3;")
+		_, err = executor.ParseWithBytes(relayConfig(7897, []string{"Test App.exe"}))
 	default:
 		return
 	}
@@ -239,10 +242,22 @@ func waitState(service *mgr.Service, want svc.State) error {
 	return windows.ERROR_TIMEOUT
 }
 
-func relayConfig(port int) []byte {
+// Accept only a bounded set of executable basenames from the service caller.
+var appName = regexp.MustCompile(`^[\pL\pN_.() +\-]{1,80}\.[eE][xX][eE]$`)
+
+func relayConfig(port int, apps []string) []byte {
+	rules := make([]string, 0, len(apps)+1)
+	for _, app := range apps {
+		rules = append(rules, "PROCESS-NAME,"+app+",DIRECT")
+	}
+	raw, _ := json.Marshal(append(rules, "MATCH,LocalCore"))
+	lookup := "off"
+	if len(apps) > 0 {
+		lookup = "strict"
+	}
 	return []byte(fmt.Sprintf(`log-level: warning
 mode: rule
-find-process-mode: off
+find-process-mode: "%s"
 tun:
   enable: true
   device: ClashLiteTun
@@ -257,15 +272,15 @@ dns:
   nameserver: [223.5.5.5, 119.29.29.29]
 proxies:
   - {name: LocalCore, type: socks5, server: 127.0.0.1, port: %d, udp: true}
-rules: ["MATCH,LocalCore"]
-`, port))
+rules: %s
+`, lookup, port, raw))
 }
 
 type tunService struct{}
 
 func (tunService) Execute(args []string, requests <-chan svc.ChangeRequest, state chan<- svc.Status) (bool, uint32) {
 	state <- svc.Status{State: svc.StartPending, WaitHint: 12000}
-	if len(args) != 4 {
+	if len(args) < 4 || len(args) > 68 {
 		return false, 87
 	}
 	port, err := strconv.Atoi(args[1])
@@ -273,7 +288,12 @@ func (tunService) Execute(args []string, requests <-chan svc.ChangeRequest, stat
 		return false, 87
 	}
 	var owners []windows.Handle
-	for _, raw := range args[2:] {
+	for _, app := range args[4:] {
+		if !appName.MatchString(app) || strings.TrimSpace(app) != app {
+			return false, 87
+		}
+	}
+	for _, raw := range args[2:4] {
 		pid, err := strconv.ParseUint(raw, 10, 32)
 		if err != nil || pid == 0 {
 			return false, 87
@@ -290,7 +310,7 @@ func (tunService) Execute(args []string, requests <-chan svc.ChangeRequest, stat
 		return false, 2
 	}
 	C.SetHomeDir(filepath.Dir(exe))
-	cfg, err := executor.ParseWithBytes(relayConfig(port))
+	cfg, err := executor.ParseWithBytes(relayConfig(port, args[4:]))
 	if err != nil {
 		return false, 13
 	}

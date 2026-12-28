@@ -7,6 +7,7 @@ const web = path.resolve(__dirname, '../web');
 
 async function check(browser, platform, width, height, theme) {
   const page = await browser.newPage({ viewport: { width, height } });
+  page.setDefaultTimeout(4500);
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   await page.route(/^https?:/, route => route.abort());
@@ -33,6 +34,83 @@ async function check(browser, platform, width, height, theme) {
       return Math.max(c.scrollWidth - c.clientWidth, document.body.scrollWidth - innerWidth);
     });
     assert.ok(overflow <= 1, platform + width + name);
+  }
+  await page.evaluate(() => navigate('overview'));
+  if (platform === 'win') {
+    await page.evaluate(async()=>{
+      const orig=Mock.call.bind(Mock);
+      Mock.selected=[];
+      Mock.call=async(key,args)=>{
+        if(key==='bypass_options')return {ok:true,presets:{'微信':['WeChat.exe'],'QQ':['QQ.exe']},selected:Mock.selected};
+        if(key==='set_bypass'){Mock.selected=args[0];return {ok:true};}
+        if(key==='check_network')return {ok:true,results:{'内核':args[0]?'联网检查':'运行中'}};
+        if(key==='query_route')return {ok:true,label:'规则预测 · DIRECT'};
+        if(key==='manage_backup')return {canceled:true};
+        const r=await orig(key,args);
+        if(key==='get_state')r.node_quota={used:1e10,limit:18e11,warning_at:15e11,updated:Date.now()/1000,month:new Date().toISOString().slice(0,7)};
+        return r;
+      };
+      await refreshState();
+    });
+    const h=await page.evaluate(()=>{const c=document.querySelector('#content');return c.scrollHeight-c.clientHeight;});
+    console.log('home overflow',width,h);
+    assert.ok(h<=1);
+    const open=async key=>page.click('[data-tool="'+key+'"]');
+    const close=async()=>page.click('dialog header button');
+    const submit=async()=>page.click('dialog footer button');
+    await open('apps');
+    await page.click('#selectDomestic');
+    await page.fill('dialog textarea','Demo.exe');
+    await submit();
+    await page.waitForSelector('dialog',{state:'detached'});
+    assert.deepEqual(await page.evaluate(()=>Mock.selected),['WeChat.exe','QQ.exe','Demo.exe']);
+    await open('apps');
+    await page.click('#clearDomestic');
+    await submit();
+    await page.waitForSelector('dialog',{state:'detached'});
+    assert.deepEqual(await page.evaluate(()=>Mock.selected),[]);
+    await open('diag');
+    await submit();
+    await page.waitForSelector('dialog b:text("联网检查")');
+    await close();
+    await open('lookup');
+    await page.fill('dialog input','example.com');
+    await submit();
+    await page.waitForSelector('dialog .desk-result:text("DIRECT")');
+    await close();
+    await page.evaluate(()=>navigate('rules'));
+    await page.click('#toggleCustomRules');
+    await open('rule');
+    await page.fill('dialog input','example.com');
+    await submit();
+    assert.match(await page.inputValue('#customRulesInput'),/^DOMAIN-SUFFIX,example.com,DIRECT/);
+    await page.evaluate(()=>navigate('settings'));
+    await open('backup');
+    await page.locator('dialog input').first().fill('local-password');
+    await page.locator('dialog input').last().fill('another-password');
+    await submit();
+    await page.waitForSelector('dialog .desk-result:text("不一致")');
+    await close();
+    await open('restore');
+    await page.fill('dialog input','local-password');
+    await submit();
+    await page.waitForSelector('dialog .desk-result:text("已取消")');
+    assert.equal(await page.inputValue('dialog input'),'');
+    await close();
+    await page.evaluate(()=>navigate('overview'));
+  }
+  if (platform === 'android' || platform === 'win') {
+    await page.evaluate(() => { Mock.globalNow = 'DIRECT'; });
+    page.once('dialog', dialog => dialog.dismiss());
+    await page.evaluate(() => setMode('global'));
+    assert.equal(await page.evaluate(() => Mock.mode), 'rule');
+    page.once('dialog', dialog => dialog.accept());
+    await page.evaluate(() => setMode('global'));
+    assert.ok(await page.evaluate(() => Mock.mode === 'global' && Mock.globalNow === Mock.now));
+  }
+  for (const mode of ['direct', 'rule', 'global', 'rule']) {
+    await page.evaluate(m => setMode(m), mode);
+    assert.equal(await page.evaluate(() => S.state.mode), mode);
   }
   const draft = await page.evaluate(async () => {
     const orig = Bridge.call;
@@ -74,7 +152,7 @@ async function check(browser, platform, width, height, theme) {
 (async () => {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
   try {
-    for (const args of [['win', 1120, 740, 'light'], ['win', 890, 600, 'dark'],
+    for (const args of [['win', 1120, 740, 'light'], ['win',1366,768,'dark'], ['win', 890, 600, 'dark'],
       ['android', 390, 844, 'light'], ['android', 360, 760, 'dark'], ['android', 320, 640, 'light']]) {
       await check(browser, ...args);
     }

@@ -333,6 +333,7 @@ function paintSide() {
 
 /* ================= navigation ================= */
 function navigate(page) {
+  if (page !== 'logs') { S.logs = []; S.privateLogs = true; }
   if (!Object.prototype.hasOwnProperty.call(PAGES, page)) return;
   S.page = page;
   document.querySelectorAll('[data-open]').forEach(b => b.classList.toggle('active', b.dataset.open === page));
@@ -359,7 +360,8 @@ const PAGES = {
 /* ================= overview ================= */
 function enterOverview(c) {
   c.innerHTML =
-    '<div class="page">' +
+    '<div class="page desk-home">' +
+    '<div id="routeAlert" role="status" hidden></div>' +
       '<div class="card hero">' +
         '<svg class="wave" aria-hidden="true" viewBox="0 0 800 160" preserveAspectRatio="none">' +
         Array.from({length: 17}, (_, i) => '<path d="M0 ' + (134 + i * 4) + ' C270 ' + (240 - i * 10) + ' 310 ' + (-115 + i * 11) + ' 518 ' + (60 + i * 5) + ' S730 ' + (140 - i * 7) + ' 850 ' + (4 + i * 3) + '"/>').join('') + '</svg>' +
@@ -385,6 +387,7 @@ function enterOverview(c) {
           '<div id="nodeQuota" class="node-quota" hidden><div><b></b><span></span></div><progress max="1"></progress><small></small></div>' +
         '</div>' +
       '</div>' +
+      (IS_AND ? '' : '<div class="desk-tools"><button data-tool="apps">应用绕过</button><button data-tool="lookup">分流查询</button><button data-tool="diag">网络诊断</button><button data-tool="tun" id="quickTun">TUN</button></div>') +
       '<div class="grid4">' +
         '<div class="card stat"><div class="stat-ic">' + I.nodes + '</div><div><div class="lb">节点</div><div class="vl" id="stNodes">—</div><div class="sb" id="stNodesSub">—</div></div></div>' +
         '<div class="card stat"><div class="stat-ic">' + I.rules + '</div><div><div class="lb">规则</div><div class="vl" id="stRules">—</div><div class="sb" id="stRulesSub">规则模式生效中</div></div></div>' +
@@ -454,6 +457,16 @@ function paintOverview() {
   const sw = document.getElementById('heroSwitch');
   if (!sw) return;
 
+  const alert = document.getElementById('routeAlert');
+  alert.textContent = st.network_warning || (st.mode === 'global' && st.current_node?.name === 'DIRECT' ? '全局出口为直连，请检查节点' : '');
+  alert.hidden = !alert.textContent;
+  const tun = document.getElementById('quickTun');
+  if (tun) {
+    tun.textContent = tunOn && running ? 'TUN 已开启' : 'TUN 未开启';
+    tun.classList.toggle('active', tunOn && running);
+  }
+  const apps = document.querySelector('.desk-home [data-tool="apps"]');
+  if(apps)apps.textContent = '应用绕过' + (st.bypass_apps?.length ? ' · '+st.bypass_apps.length : '');
   const connected = running && (sys || tunOn);
   const action = !st.profile ? '导入订阅' : !running ? '启动内核' :
     (sys ? '关闭' : '开启') + (IS_AND ? ' VPN' : '系统代理');
@@ -537,7 +550,7 @@ function paintOverview() {
   /* stats */
   const pf = st.profile;
   const simpleRules = !!(st.settings && st.settings.simple_rules);
-  const customCnt = (st.settings && st.settings.custom_rule_count) || 0;
+  const customCnt = ((st.settings && st.settings.custom_rule_count) || 0) + (st.bypass_apps?.length || 0);
   document.getElementById('stNodes').textContent = pf ? String(pf.node_count) : '—';
   document.getElementById('stNodesSub').textContent = pf
     ? (pf.group_count + ' 个分组' + (pf.provider_count ? ' · ' + pf.provider_count + ' 节点集' : '') + (pf.groups && pf.groups.length ? ' · ' + pf.groups.slice(0, 2).join('/') : ''))
@@ -624,12 +637,39 @@ async function toggleSystemProxy() {
 async function setMode(mode) {
   if (!S.state || S.state.mode === mode || S.changingMode) return;
   S.changingMode = true;
-  const r = await act(() => Bridge.call('set_mode', mode));
-  S.changingMode = false;
-  if (r && !r.ok) toast(r.error || '切换失败', true);
-  if (r && r.ok) toast('已切换到' + MODE_LABEL[mode]);
-  await refreshState();
-  if (S.page === 'nodes') paintNodesGrid();
+  try {
+    let rollback;
+    if (mode === 'global') {
+      await loadProxies();
+      const group = S.proxies?.groups?.find(g => g.is_global);
+      const node = S.state.current_node?.name;
+      if (!group || ['DIRECT','REJECT','REJECT-DROP','PASS','COMPATIBLE',''].includes(group.now || '')) {
+        if (!group || !node || ['DIRECT', 'REJECT', 'REJECT-DROP', 'COMPATIBLE', 'PASS', 'GLOBAL'].includes(node) ||
+            !group.items.some(item => item.name === node)) {
+          navigate('nodes');
+          S.group = group?.name || 'GLOBAL';
+          toast('全局出口未选代理，请先选择代理节点，再切换全局');
+          return;
+        }
+        if (!window.confirm('全局出口未选代理。改用「' + node + '」并切换到全局模式？')) return;
+        rollback = group.now;
+        const selected = await act(() => Bridge.call('select_proxy', group.name, node));
+        if (!selected?.ok) { toast(selected?.error || '未能选择全局出口', true); return; }
+      }
+    }
+    const r = await act(() => Bridge.call('set_mode', mode));
+    if (!r?.ok && rollback) await act(() => Bridge.call('select_proxy', 'GLOBAL', rollback));
+    if (r && !r.ok) toast(r.error || '切换失败', true);
+    if (r?.ok) {
+      S.group = mode === 'global' ? 'GLOBAL' : null;
+      toast('已切换到' + MODE_LABEL[mode]);
+    }
+    await loadProxies();
+    await refreshState();
+    if (S.page === 'nodes') paintNodesShell();
+  } finally {
+    S.changingMode = false;
+  }
 }
 async function selectNode(group, name) {
   const key = group + '::' + name;
@@ -1053,7 +1093,7 @@ function paintRulesShell(c) {
         '<div class="card-h"><h3>自定义前置规则（每行一条，优先于订阅规则匹配）</h3></div>' +
         '<textarea class="code-area" id="customRulesInput" placeholder="示例：\nDOMAIN-SUFFIX,example.com,DIRECT\nDOMAIN-KEYWORD,openai,Proxy\nIP-CIDR,192.168.100.0/24,DIRECT,no-resolve">' + esc((S.customRules || []).join('\n')) + '</textarea>' +
         '<div class="import-row">' +
-          '<button class="btn primary sm" id="saveCustomRules">保存并热重载</button>' +
+          '<button class="btn primary sm" id="saveCustomRules">保存并热重载</button><button class="btn sm" data-tool="rule">添加规则</button>' +
           '<button class="btn sm" id="cancelCustomRules">收起</button>' +
           '<span class="mut" style="font-size:11.5px">以 # 开头为注释，目标名需与当前策略组名一致或为 DIRECT / REJECT</span>' +
         '</div>' +
@@ -1066,7 +1106,7 @@ function paintRulesShell(c) {
         '<div class="cmd-l"><h3>规则</h3><span class="pill pill-ghost" id="ruleCount">共 ' + rules.length + ' 条</span>' +
           (simple ? '<span class="pill pill-accent">极简规则生效中</span>' : '') +
           (S.customRules.length ? '<span class="pill pill-ok">自定义 ' + S.customRules.length + ' 条</span>' : '') +
-          '<span class="mut" style="font-size:12px">从上到下匹配，MATCH 兜底</span></div>' +
+          '<button class="btn sm" data-tool="lookup">分流查询</button><button class="btn sm" data-tool="apps">应用绕过</button></div>' +
         '<div class="cmd-r">' +
           '<button class="btn sm' + (S.customRulesOpen ? ' on' : '') + '" id="toggleCustomRules">自定义前置规则</button>' +
           '<div class="search">' + I.search + '<input id="ruleSearch" placeholder="搜索规则…" value="' + esc(S.ruleSearch) + '"></div>' +
@@ -1184,12 +1224,23 @@ function enterLogs(c) {
             '<button data-lvl="err" class="' + (S.logLevel === 'err' ? 'on' : '') + '">ERR</button>' +
           '</div>' +
           '<div class="search">' + I.search + '<input id="logSearch" placeholder="过滤日志…" value="' + esc(S.logSearch) + '"></div>' +
+          '<button class="btn sm" id="rawLogs">显示原文</button><button class="btn sm" data-tool="export">脱敏导出</button>' +
           '<button class="btn sm" id="logRefresh">' + I.refresh + '刷新</button>' +
           '<button class="btn sm danger" id="logClear">清空</button>' +
         '</div>' +
       '</div>' +
       '<div class="log-box" id="logBox"><div class="empty">加载中…</div></div>' +
     '</div>';
+  S.privateLogs = true;
+  S.logs = [];
+  document.getElementById('rawLogs').onclick = async e => {
+    if (S.privateLogs && !confirm('原文可能包含地址、域名或订阅凭据。仅在本机查看？')) return;
+    S.privateLogs = !S.privateLogs;
+    S.logs = [];
+    paintLogs();
+    e.currentTarget.textContent = S.privateLogs ? '显示原文' : '隐藏原文';
+    await refreshLogs(true);
+  };
   document.getElementById('logSearch').addEventListener('input', e => {
     S.logSearch = e.target.value;
     paintLogs();
@@ -1210,14 +1261,17 @@ function enterLogs(c) {
   refreshLogs(true);
 }
 function classifyLogLine(ln) {
-  if (/level=(error|fatal)|\[ERR\]|ERR\b|FATAL/i.test(ln)) return 'err';
+  if (/level=(error|fatal)|\[ERR\]|\bERROR\b|ERR\b|FATAL/i.test(ln)) return 'err';
   if (/level=warning|\[WARN\]|WARN/i.test(ln)) return 'warn';
   return 'info';
 }
 async function refreshLogs(scrollToBottom) {
   if (S.page !== 'logs') return;
   try {
-    const r = await Bridge.call('get_logs', 300);
+    const privacy = S.privateLogs;
+    const r = await Bridge.call('get_logs', 300, privacy);
+    if (S.page !== 'logs' || privacy !== S.privateLogs) return;
+    if (!scrollToBottom && Array.isArray(r?.lines) && S.logs.length === r.lines.length && r.lines.every((s,i) => s===S.logs[i])) return;
     if (r && Array.isArray(r.lines)) S.logs = r.lines;
   } catch (e) {}
   paintLogs(scrollToBottom);
@@ -1502,7 +1556,9 @@ function paintSettings(c) {
 
   const openBtn = IS_AND ? '' : '<button class="btn" id="openData">打开</button>';
   c.innerHTML =
-    '<div class="page"><div class="set-grid">' +
+    '<div class="page">' + (IS_AND ? '' :
+      '<div class="desk-tools"><button data-tool="apps">国内应用绕过</button><button data-tool="diag">网络诊断</button><button data-tool="backup">加密备份</button><button data-tool="restore">恢复备份</button></div>') +
+    '<div class="set-grid">' +
       '<div class="card">' +
         '<div class="card-h"><h3>代理</h3></div>' +
         '<div class="srow"><div><b>混合端口</b><div class="sb">HTTP 与 SOCKS5 共用端口（' + listenHost + ':' + esc(st.mixed_port) + '），修改后自动重启内核</div></div>' +
@@ -1510,7 +1566,7 @@ function paintSettings(c) {
         '<div class="srow"><div><b>' + (IS_AND ? 'VPN 代理' : '系统代理') + '</b><div class="sb">' + (IS_AND ? '开启后通过 VPN 接管本机全部流量（含 IPv6，首次需授权）' : '自动设置 Windows 系统代理，退出时恢复原设置') + '</div></div><button class="switch' + (st.system_proxy ? ' on' : '') + '" id="swSys" ' + (st.core_running ? '' : 'disabled') + '><i></i></button></div>' +
         tunRow +
         '<div class="srow"><div><b>允许局域网连接</b><div class="sb">绑定 0.0.0.0 供同一 Wi-Fi 下的设备共享代理（仅限可信局域网）</div></div><button class="switch' + (s.allow_lan ? ' on' : '') + '" id="swLan"><i></i></button></div>' +
-        '<div class="srow"><div><b>极简规则</b><div class="sb">忽略订阅自带分流，仅保留内网/国内直连 + 其余代理（7 条），修改后自动热重载</div></div><button class="switch' + (s.simple_rules ? ' on' : '') + '" id="swSimpleRules"><i></i></button></div>' +
+        '<div class="srow"><div><b>极简规则</b><div class="sb">内网和国内直连，其余交给代理组。应用绕过和自定义规则仍优先，修改后自动重载</div></div><button class="switch' + (s.simple_rules ? ' on' : '') + '" id="swSimpleRules"><i></i></button></div>' +
       '</div>' +
       startCard +
       androidAppCard +
@@ -1536,8 +1592,8 @@ function paintSettings(c) {
       '</div>' +
       '<div class="card">' +
         '<div class="card-h"><h3>关于</h3></div>' +
-        '<div class="srow"><div><b>Clash Lite</b><div class="sb">v' + esc(st.app_version || '—') + ' · 双端共用轻量界面</div></div><span class="val">' + (IS_AND ? 'Android 版' : 'Windows 桌面版') + '</span></div>' +
-        '<div class="srow"><div><b>配置文件位置</b><div class="sb">订阅与设置都保存在数据目录，可整体备份迁移</div></div></div>' +
+        '<div class="srow"><div><b>Clash Lite</b><div class="sb">v' + esc(st.app_version || '—') + ' · Windows 轻量客户端</div></div><span class="val">' + (IS_AND ? 'Android 版' : 'Windows 桌面版') + '</span></div>' +
+        '<div class="srow"><div><b>配置文件位置</b><div class="sb">数据目录可能含私钥。迁移订阅请使用加密备份</div></div></div>' +
       '</div>' +
     '</div></div>';
 
@@ -1791,6 +1847,7 @@ async function refreshState() {
     const st = await Bridge.call('get_state');
     if (!st || !st.settings || ticket !== stateTicket) return;
     const previous = S.state;
+    if (st.network_warning && previous && st.network_warning !== previous.network_warning) toast(st.network_warning,true);
     S.state = st;
     if (previous && (previous.profile?.id !== st.profile?.id ||
         previous.profile?.updated_at !== st.profile?.updated_at || previous.core_running !== st.core_running)) {
@@ -1804,6 +1861,11 @@ async function refreshState() {
     }
     if (st.settings && st.settings.theme) applyTheme(st.settings.theme);
     paintSide();
+    if (previous && previous.mode !== st.mode && !S.changingMode) {
+      S.group = st.mode === 'global' ? 'GLOBAL' : null;
+      await loadProxies();
+      if (S.page === 'nodes') paintNodesShell();
+    }
     if (S.page === 'overview') paintOverview();
     if (S.page === 'settings' && document.getElementById('restartCore')) {
       const sys = document.getElementById('swSys');
@@ -1884,4 +1946,138 @@ window.addEventListener('DOMContentLoaded', () => {
   } else {
     start();
   }
+});
+
+// Desktop actions use short-lived native dialogs. Never cache passwords in application state.
+document.addEventListener('copy', e => {
+  const target = document.activeElement;
+  if (target?.type === 'password' || (S.page === 'logs' && !S.privateLogs) ||
+      S.page === 'conns' || target?.id === 'customRulesInput') {
+    if (!confirm('所选内容可能包含隐私信息。确定复制到系统剪贴板？')) e.preventDefault();
+  }
+});
+function deskDialog(title, content, submit, fn) {
+  const el = document.createElement('dialog');
+  el.className = 'desk-dialog';
+  el.setAttribute('aria-label', title);
+  el.innerHTML = '<form><header><h2>' + esc(title) + '</h2><button type="button" class="btn sm" aria-label="关闭">×</button></header>' +
+    content + '<div role="status" class="desk-result"></div><footer><button class="btn primary">' + esc(submit) + '</button></footer></form>';
+  document.body.appendChild(el);
+  const form = el.querySelector('form'), ok = el.querySelector('footer button'), close = el.querySelector('header button');
+  const note = el.querySelector('.desk-result');
+  close.onclick = () => el.close();
+  el.oncancel = e => { if (ok.disabled) e.preventDefault(); };
+  el.onclose = () => { form.reset(); el.remove(); };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (ok.disabled) return;
+    ok.disabled = close.disabled = true;
+    note.textContent = '处理中…';
+    try {
+      await fn(el,note);
+    } catch (err) {
+      note.textContent = err.message || '操作失败';
+    } finally { ok.disabled = close.disabled = false; }
+  };
+  el.showModal();
+  return el;
+}
+async function deskCall(method,...args) {
+  const r = await Bridge.call(method,...args);
+  if (r?.canceled) return null;
+  if (!r?.ok) throw Error(r?.error || '操作失败，请稍后重试');
+  return r;
+}
+async function showDesktopTool(tool) {
+  if (tool==='tun') {
+    const on = !S.state.settings.tun_mode;
+    if (!confirm((on?'开启':'关闭')+' TUN 将重启内核，现有连接可能短暂中断。继续？')) return;
+    await deskCall('set_setting','tun_mode',on);
+    await refreshState();
+  }
+  if (tool==='diag') {
+    const local=await deskCall('check_network',false);
+    const lines = r => Object.entries(r.results).map(([k,v])=>'<div><span>'+esc(k)+'</span><b>'+esc(v)+'</b></div>').join('');
+    deskDialog('网络诊断','<div class="desk-check">'+lines(local)+'</div><p>联网检测会解析国内域名，并通过本机代理请求百度、Google、YouTube 和 ChatGPT。HTTP 状态仅代表该站点的响应。</p>',
+      '开始联网检测',async (d,note)=>{
+        const result=await deskCall('check_network',true);
+        d.querySelector('.desk-check').innerHTML=lines(result);
+        note.textContent='检测完成 · '+new Date().toLocaleTimeString();
+      });
+  }
+  if (tool==='lookup') {
+    deskDialog('分流查询','<p>优先查看已建立的连接。未命中时按当前规则预测，遇到 IP、应用或规则集条件时仅显示候选结果。</p><input class="text-input" placeholder="域名或网址" required maxlength="2048">',
+      '查询', async(d,note)=>{note.textContent=(await deskCall('query_route',d.querySelector('input').value)).label;});
+  }
+  if (tool==='rule') {
+    const input=document.getElementById('customRulesInput');
+    const targets=[...new Set(['DIRECT','REJECT',...(S.proxies?.groups||[]).filter(g=>!g.is_global).map(g=>g.name)])];
+    deskDialog('添加前置规则','<label>匹配类型<select class="text-input"><option value="DOMAIN-SUFFIX">域名后缀</option><option value="DOMAIN">完整域名</option><option value="DOMAIN-KEYWORD">域名关键词</option><option value="PROCESS-NAME">进程名</option></select></label>'+
+      '<input class="text-input" placeholder="例如 example.com 或 QQ.exe" maxlength="253" required><label>出口<select class="text-input">'+targets.map(x=>'<option>'+esc(x)+'</option>').join('')+'</select></label><p>将添加到编辑框顶部。检查顺序后点击「保存并热重载」。</p>',
+      '加入草稿',async d=>{
+        const [type,target]=d.querySelectorAll('select'),value=d.querySelector('input').value.trim();
+        if (!value || /[,\r\n]/.test(value+target.value)) throw Error('请检查匹配内容和出口名');
+        input.value=[type.value,value,target.value].join(',')+'\n'+input.value;
+        d.close();
+      });
+  }
+  if (tool==='apps') {
+    const options=await deskCall('bypass_options');
+    const names=Object.entries(options.presets);
+    const d=deskDialog('国内应用绕过',
+      '<p>按进程名直连，规则和全局模式均优先。仅作用于内核能识别的进程，子进程需单独添加，所有同名程序都会生效。</p>'+
+      '<div class="desk-group"><button class="btn sm" type="button" id="selectDomestic">一键选择常用应用</button><button class="btn sm" type="button" id="clearDomestic">全部清除</button></div>'+
+      '<div class="desk-apps">'+names.map(([name,list],i)=>'<label title="'+esc(list.join('、'))+'"><input type="checkbox" value="'+i+'">'+esc(name)+'</label>').join('')+'</div>'+
+      '<label>自定义程序 · 每行一个文件名<textarea class="code-area" placeholder="Game.exe" rows="3"></textarea></label><p>保存会重载配置，服务模式将重启 TUN。保存后请重新打开目标程序。</p>',
+      '保存并应用',async (el,note)=>{
+        const values=boxes.filter(b=>b.checked).flatMap(b=>names[+b.value][1]).concat(custom.value.split(/[\r\n]+/).map(x=>x.trim()).filter(Boolean));
+        if(S.state.settings.tun_mode && !confirm('将重载 TUN，可能短暂断网。继续？')) {note.textContent='已取消';return;}
+        await deskCall('set_bypass',values);
+        el.close(); await refreshState();toast('应用绕过名单已保存');
+      });
+    const boxes=[...d.querySelectorAll('input')], custom=d.querySelector('textarea');
+    const covered=new Set();
+    boxes.forEach((b,i)=>{
+      b.checked=names[i][1].every(x=>options.selected.includes(x));
+      if(b.checked)names[i][1].forEach(x=>covered.add(x));
+    });
+    custom.value=options.selected.filter(x=>!covered.has(x)).join('\n');
+    d.querySelector('#selectDomestic').onclick=()=>boxes.forEach(b=>b.checked=true);
+    d.querySelector('#clearDomestic').onclick=()=>{boxes.forEach(b=>b.checked=false);custom.value='';};
+  }
+  if (tool==='export') {
+    const r=await deskCall('export_diagnostics');
+    if(r)toast('已导出时间、级别和事件类别');
+  }
+  if (tool==='backup' || tool==='restore') {
+    const saving=tool==='backup';
+    deskDialog(saving?'加密备份':'恢复备份',
+      '<p>'+(saving?'包含订阅、订阅地址、自定义规则和应用名单。请妥善保管密码，丢失后无法找回。':'仅打开可信的 .clb 文件。订阅会另存为新条目，不切换当前订阅。规则及应用名单另行确认。')+'</p>'+
+      '<input type="password" class="text-input" autocomplete="new-password" placeholder="密码，至少 10 位" required minlength="10" maxlength="256">'+
+      (saving?'<input type="password" class="text-input" autocomplete="new-password" placeholder="再次输入密码" required>':''),
+      saving?'选择保存位置':'选择备份文件',async(d,note)=>{
+        const [one,two]=d.querySelectorAll('input');
+        if(two && one.value!==two.value)throw Error('两次密码不一致');
+        const password=one.value;
+        one.value='';if(two)two.value='';
+        const r=await deskCall('manage_backup',tool,password);
+        if(!r){note.textContent='已取消';return;}
+        d.close();
+        toast((saving?'已备份 ':'已恢复 ')+r.count+' 个订阅');
+        if (!saving && r.rules?.length && confirm('将 '+r.rules.length+' 条规则合并到当前规则并热重载？')) {
+          const current=await Bridge.call('get_custom_rules');
+          await deskCall('set_custom_rules',[...new Set([...current.rules,...r.rules])].join('\n'));
+        }
+        if (!saving && r.apps?.length && confirm('合并应用绕过名单并重载连接？')) {
+          await deskCall('set_bypass',[...new Set([...(S.state.bypass_apps||[]),...r.apps])]);
+        }
+        await refreshState();
+      });
+  }
+}
+document.addEventListener('click', e=>{
+  const button=e.target.closest('[data-tool]');
+  if (!button || document.querySelector('.desk-dialog[open]')) return;
+  button.disabled=true;
+  showDesktopTool(button.dataset.tool).catch(err=>toast(err.message,true)).finally(()=>{button.disabled=false;});
 });

@@ -29,6 +29,7 @@ import paths
 import sysproxy
 import core_update
 import tun_service
+import desktop_tools as tools
 
 log = logging.getLogger('clashlite')
 
@@ -49,6 +50,7 @@ DEFAULT_SETTINGS = {
     'system_proxy': False,
     'theme': 'light',
     'custom_rules': [],
+    'bypass_apps': [],
 }
 ALLOWED_SETTINGS = {
     'allow_lan', 'auto_start', 'auto_system_proxy',
@@ -154,7 +156,7 @@ def _is_admin():
         return False
 
 
-def _node_quota(node):
+def _node_quota(node, profile_id=None, unique=True):
     """Optional local byte counters, written atomically by a separate monitor."""
     root = os.environ.get('LOCALAPPDATA')
     if not node or not root:
@@ -163,6 +165,9 @@ def _node_quota(node):
         with (Path(root) / 'ClashLite' / 'quota.json').open('rb') as f:
             data = json.loads(f.read(4096))
         if not isinstance(data, dict) or data.get('node') != node:
+            return None
+        bound = data.get('profile_id')
+        if (bound is not None and bound != profile_id) or (bound is None and not unique):
             return None
         fields = ('used', 'limit', 'warning_at', 'updated')
         if any(type(data[k]) is not int or not 0 <= data[k] < 2**53 for k in fields):
@@ -455,19 +460,18 @@ SIMPLE_RULES_HEAD = [
 
 
 def _build_simple_rules(base):
-    """极简规则：内网地址与国内流量直连，其余沿用订阅原 MATCH 的去向（通常为代理组）。"""
-    target = ''
-    for r in (base.get('rules') or []):
-        parts = [x.strip() for x in str(r).split(',')]
-        if len(parts) >= 2 and parts[0].upper() == 'MATCH':
+    """Keep only a real proxy as fallback, even for direct/reject subscriptions."""
+    choices = [g.get('name') for g in list(base.get('proxy-groups') or []) + list(base.get('proxies') or [])
+               if isinstance(g, dict) and isinstance(g.get('name'), str) and g['name']
+               and g['name'].upper() not in tools.SPECIAL and ',' not in g['name']
+               and str(g.get('type','')).lower() not in ('direct','reject','pass','compatible','reject-drop')]
+    if not choices:
+        raise ValueError('极简规则需要至少一个可用代理组或节点')
+    target = choices[0]
+    for line in base.get('rules') or []:
+        parts = [x.strip() for x in str(line).split(',')]
+        if len(parts)>1 and parts[0].upper()=='MATCH' and parts[1] in choices:
             target = parts[1]
-    if not target:
-        for g in (base.get('proxy-groups') or []):
-            if isinstance(g, dict) and g.get('name'):
-                target = str(g['name'])
-                break
-    if not target:
-        target = 'DIRECT'
     return SIMPLE_RULES_HEAD + [f'MATCH,{target}']
 
 
@@ -551,6 +555,13 @@ class Backend:
         self._route_error = ''
         self._relay_if = None
         self._relay_active = False
+        self._route_check = self._last_loop = self._recover_after = 0
+        self._route_snapshot = self._pending_route = None
+        self._network_warning = self._mode_warning = ''
+        self._quota_key = self._quota_cache = None
+        self._quota_until = 0
+        self._quota_unique = False
+        self._simple_target = ''
         self._window = None
         self._force_close = None
         self._on_status_change = None
@@ -610,6 +621,10 @@ class Backend:
         if s.get('theme') not in THEMES:
             s['theme'] = 'light'
         s['custom_rules'] = _clean_custom_rules(s.get('custom_rules') or [])
+        try:
+            s['bypass_apps'] = tools.app_list(s.get('bypass_apps', []))
+        except ValueError:
+            s['bypass_apps'] = []
         if not s.get('secret'):
             s['secret'] = secrets.token_hex(16)
             self._write_settings(s)
@@ -779,7 +794,7 @@ class Backend:
             raw_text = src.read_text(encoding='utf-8', errors='ignore').lstrip('\ufeff')
             base = yaml.safe_load(raw_text) or {}
         except Exception as e:
-            return False, f'订阅文件解析失败: {e}'
+            return False, '订阅文件解析失败，请检查配置格式'
         if not isinstance(base, dict) or not (base.get('proxies') or base.get('proxy-providers')):
             return False, '订阅内容不是有效的 Clash 配置（缺少 proxies）'
         cfg = dict(base)
@@ -818,6 +833,7 @@ class Backend:
             cfg['tun'] = {
                 'enable': True,
                 'stack': 'mixed',
+                'device': tun_service.NAME,
                 'auto-route': True,
                 'auto-detect-interface': True,
                 'dns-hijack': ['any:53'],
@@ -840,15 +856,28 @@ class Backend:
         cfg.setdefault('geo-auto-update', False)
 
         if self.settings.get('simple_rules'):
-            rules = _build_simple_rules(base)
+            try:
+                rules = _build_simple_rules(base)
+            except (ValueError,TypeError) as e:
+                return False, str(e)
+            self._simple_target = rules[-1].split(',',1)[1]
             cfg.pop('rule-providers', None)
             cfg.pop('sub-rules', None)
         else:
+            self._simple_target = ''
             rules = list(cfg.get('rules') or [])
 
         custom_rules = _clean_custom_rules(self.settings.get('custom_rules') or [])
         if custom_rules:
             rules = custom_rules + rules
+        apps = self.settings.get('bypass_apps', [])
+        if apps:
+            cfg['find-process-mode'] = 'strict'
+            # Native global mode ignores PROCESS-NAME. Route other traffic via GLOBAL.
+            if self.settings['mode'] == 'global':
+                cfg['mode'] = 'rule'
+                rules = ['MATCH,GLOBAL']
+            rules = [f'PROCESS-NAME,{name},DIRECT' for name in apps] + rules
         cfg['rules'] = rules
 
         paths.RUNTIME_CONFIG.write_text(yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False), encoding='utf-8')
@@ -1001,6 +1030,8 @@ class Backend:
                         return False, 'TUN 服务未就绪，请检查服务状态'
                     self._relay_if = outbound
                 self._tun_warning = ''
+                self._route_snapshot = self._pending_route = None
+            self._network_warning = ''
             self._ensure_controller_port()
             ok, err = self._build_runtime_config()
             if not ok:
@@ -1043,10 +1074,16 @@ class Backend:
             if not ready:
                 tail = self._tail_core_log()
                 self._stop_core_proc()
-                return False, '内核启动失败' + (f'：{tail}' if tail else '')
+                return False, '内核启动失败' + ('：'+tools.safe_log([tail]) if tail else '')
             if self._relay_if:
                 try:
-                    tun_service.start(self.settings['mixed_port'], self._proc.pid)
+                    apps = self.settings.get('bypass_apps', [])
+                    if apps and tun_service.versions()[0] < 3:
+                        raise OSError('应用绕过需要升级 TUN 服务')
+                    if apps:
+                        tun_service.start(self.settings['mixed_port'], self._proc.pid, apps)
+                    else:
+                        tun_service.start(self.settings['mixed_port'], self._proc.pid)
                     self._relay_active = True
                 except OSError as e:
                     self._stop_core_proc()
@@ -1060,6 +1097,7 @@ class Backend:
             item = self._active_item()
             if item:
                 self._apply_selected(item)
+            self._check_global()
             log.info('内核已启动，版本 %s，混合端口 %s，控制端口 %s，TUN=%s',
                      self.core_version, self.settings['mixed_port'], self.settings['controller_port'], self.settings.get('tun_mode'))
             self._notify_tray()
@@ -1083,6 +1121,7 @@ class Backend:
             item = self._active_item()
             if item:
                 self._apply_selected(item)
+            self._check_global()
             log.info('内核配置已热重载（无需重启进程）')
             self._notify_tray()
             return True, ''
@@ -1155,6 +1194,9 @@ class Backend:
                 self._save_settings()
                 self.restart_core()
                 return
+            if self.settings.get('tun_mode') and now >= self._route_check:
+                self._route_check = now + 5
+                self._check_network(now)
             if now - self._core_started_at >= 60:
                 self._crash_count = 0
             if not self._ui_visible and now - self._last_sample < 10:
@@ -1209,6 +1251,9 @@ class Backend:
 
         if need_proxies:
             self._refresh_proxies()
+            with self._lock:
+                if self._proc is p and self.core_alive and self.settings.get('mode')=='global':
+                    self._check_global()
 
     def _sampler_loop(self):
         while not self._stop.is_set():
@@ -1339,13 +1384,18 @@ class Backend:
             'controller_port': int(st.get('controller_port', 9097)),
             'is_admin': _is_admin(),
             'tun_warning': self._tun_warning,
+            'network_warning': self._network_warning or self._mode_warning or (
+                '极简规则的代理组未选有效节点，请在节点页选择代理'
+                if mode == 'rule' and running and self._simple_target and
+                not tools.valid_exit(self.proxies_raw, self._simple_target) else ''),
+            'bypass_apps': list(st.get('bypass_apps', [])),
             'tun_service': tun_service.status(),
             'app_version': paths.APP_VERSION,
             'service_version': self._service_versions[0],
             'service_latest': self._service_versions[1],
             'profile': profile,
             'current_node': cur,
-            'node_quota': _node_quota(cur['name']) if cur and mode != 'direct' else None,
+            'node_quota': self._read_quota(cur['name'], profile['id']) if cur and profile and mode != 'direct' else None,
             'traffic': {
                 'up': tr.get('up', 0), 'down': tr.get('down', 0),
                 'up_rate': tr.get('up_rate', 0), 'down_rate': tr.get('down_rate', 0),
@@ -1400,6 +1450,14 @@ class Backend:
                 return {'ok': False, 'error': '分组不存在'}
             if not grp.get('selectable'):
                 return {'ok': False, 'error': '该分组为自动选择，无法手动切换'}
+            if (self.settings['mode'] == 'rule' and self._simple_target and
+                    tools.valid_exit(self.proxies_raw, self._simple_target) and
+                    not tools.valid_exit(self.proxies_raw, self._simple_target, (group,name))):
+                return dict(ok=False,error='极简规则需要代理出口，若要直连请切换模式')
+            if self.settings['mode']=='global':
+                current = self.proxies_raw.get('GLOBAL',{}).get('now')
+                if not tools.valid_exit(self.proxies_raw, name if group=='GLOBAL' else current, (group,name)):
+                    return dict(ok=False,error='全局模式需要代理出口，请先切换到规则或直连模式')
             if not any(i['name'] == name for i in grp.get('items', [])):
                 return {'ok': False, 'error': '节点不在该分组中'}
             self._api('PUT', '/proxies/' + urllib.parse.quote(group, safe=''), {'name': name})
@@ -1502,20 +1560,38 @@ class Backend:
 
     def set_mode(self, mode):
         if mode not in MODES:
-            return {'ok': False, 'error': '无效的模式'}
-        try:
+            return dict(ok=False,error='无效的模式')
+        with self._lock:
             if not self.core_alive:
-                return {'ok': False, 'error': '内核未运行'}
-            self._api('PATCH', '/configs', {'mode': mode})
-            with self._lock:
-                self.settings['mode'] = mode
+                return dict(ok=False,error='内核未运行')
+            old = self.settings['mode']
+            try:
+                if mode == 'global':
+                    proxies = self._api('GET','/proxies')['proxies']
+                    if not tools.valid_exit(proxies, proxies.get('GLOBAL',{}).get('now')):
+                        return dict(ok=False,error='全局出口未选代理，请先在节点页选择有效的全局出口')
+                self._apply_mode(mode,old)
                 self._save_settings()
-            self._notify_tray()
-            return {'ok': True}
-        except Exception as e:
-            return {'ok': False, 'error': f'切换模式失败: {e}'}
+                self._mode_warning = ''
+                self._notify_tray()
+                return dict(ok=True)
+            except Exception:
+                if self.settings['mode']!=old:
+                    try:
+                        self._apply_mode(old,mode)
+                        self._save_settings()
+                    except Exception:
+                        self._mode_warning = '模式恢复失败，请检查内核状态'
+                return dict(ok=False,error='模式切换失败，请检查出口与内核状态')
 
-    # ---------------- providers / connections / rules / logs ----------------
+    def _apply_mode(self,mode,old):
+        self.settings['mode']=mode
+        if self.settings.get('bypass_apps') and 'global' in (mode,old):
+            if not self.reload_core()[0] or self.settings['mode']!=mode:
+                raise ValueError('模式重载失败')
+        else:
+            self._api('PATCH','/configs',{'mode':mode})
+
     def get_providers(self):
         if not self.core_alive:
             return {'providers': []}
@@ -1681,7 +1757,7 @@ class Backend:
                 self.reload_core()
         return {'ok': True, 'updated': updated, 'errors': errors}
 
-    def get_logs(self, limit=300):
+    def get_logs(self, limit=300, private=False):
         limit = max(20, min(1000, int(limit or 300)))
         p = paths.LOGS_DIR / 'core.log'
         if not p.exists():
@@ -1694,7 +1770,7 @@ class Backend:
                     f.seek(size - read_bytes)
                 raw = f.read()
             lines = [ln for ln in raw.decode('utf-8', 'ignore').replace('\r', '').split('\n') if ln.strip()]
-            return {'lines': lines[-limit:]}
+            return {'lines': tools.safe_log(lines[-limit:]).splitlines() if private else lines[-limit:]}
         except Exception as e:
             return {'lines': [], 'error': str(e)}
 
@@ -1841,6 +1917,8 @@ class Backend:
             current, latest = self._service_versions = tun_service.versions()
             if not current or current >= latest:
                 return dict(ok=True)
+            if self._relay_active and self.settings.get('bypass_apps'):
+                return dict(ok=False,error='请在关闭 TUN 后升级，以保留应用绕过规则')
             resume = (self.settings['mixed_port'], self._proc.pid) if self._relay_active else None
             if tun_service.status() != (tun_service.RUNNING if resume else tun_service.STOPPED):
                 return dict(ok=False, error='服务正忙，请稍后重试')
@@ -2138,7 +2216,7 @@ class Backend:
             for it in self.index.get('items', []):
                 out.append({
                     'id': it.get('id'), 'name': it.get('name'), 'source': it.get('source', 'file'),
-                    'url': it.get('url', ''), 'node_count': it.get('node_count', 0),
+                    'url': self._masked_source(it.get('url')), 'node_count': it.get('node_count', 0),
                     'provider_count': it.get('provider_count', 0),
                     'rule_count': it.get('rule_count', 0), 'updated_at': it.get('updated_at', 0),
                     'userinfo': it.get('userinfo'),
@@ -2236,3 +2314,265 @@ class Backend:
         except Exception as e:
             log.warning('关闭窗口失败: %s', e)
         return {'ok': True, 'hidden': False}
+
+    @staticmethod
+    def _masked_source(url):
+        if not url:
+            return ''
+        try:
+            u = urllib.parse.urlsplit(url)
+            return u.scheme+'://'+(u.hostname or '')+'/'
+        except ValueError:
+            return ''
+
+    def _check_global(self):
+        if self.settings['mode']!='global':
+            self._mode_warning=''
+            return
+        if tools.valid_exit(self.proxies_raw,self.proxies_raw.get('GLOBAL',{}).get('now')):
+            self._mode_warning=''
+            return
+        self._mode_warning='全局出口不可用，请在节点页选择有效的代理'
+        # Never claim global protection when a subscription restores DIRECT.
+        self.settings['mode']='rule'
+        try:
+            if self.settings.get('bypass_apps'):
+                if not self._build_runtime_config()[0]:
+                    raise ValueError()
+                self._api('PUT','/configs?force=true',{'path':str(paths.RUNTIME_CONFIG)},timeout=6)
+                self._refresh_proxies()
+            else:
+                self._api('PATCH','/configs',{'mode':'rule'})
+            self._save_settings()
+            self._mode_warning='全局出口不可用，已恢复规则模式，请重新选择代理'
+        except Exception:
+            self.settings['mode']='global'
+            self._mode_warning='全局出口异常，未能恢复规则模式，请检查连接'
+
+    def _check_network(self, now):
+        # Called by the existing sampler. A conflict never takes ownership of routes.
+        resumed = self._last_loop and now-self._last_loop>18
+        self._last_loop=now
+        try:
+            snap=tun_service.route_snapshot()
+        except OSError as e:
+            self._network_warning=str(e)
+            self._pending_route=None
+            return
+        if not self._route_snapshot and (not self._relay_if or snap[0]==self._relay_if):
+            self._route_snapshot=snap
+        if not resumed and snap==self._route_snapshot and not self._network_warning:
+            return
+        if self._pending_route!=snap:
+            self._pending_route=snap
+            self._network_warning='正在确认出口网卡，请稍候'
+            return
+        if now<self._recover_after:
+            return
+        self._recover_after=now+30
+        old=self._relay_if
+        if old:
+            self._relay_if=snap[0]
+        try:
+            if not self._build_runtime_config()[0]:
+                raise ValueError()
+            self._api('PUT','/configs?force=true',{'path':str(paths.RUNTIME_CONFIG)},timeout=6)
+        except Exception:
+            self._relay_if=old
+            self._network_warning='出口更新失败，保留原连接，稍后重试'
+            try:
+                self._build_runtime_config()
+            except Exception:
+                pass
+            return
+        self._route_snapshot=snap
+        self._pending_route=None
+        self._network_warning=''
+        self._refresh_proxies()
+        self._check_global()
+
+    def _read_quota(self,node,pid):
+        # Legacy, unbound counters may only be used when the name is unambiguous.
+        with self._lock:
+            records=list(self.index['items'])
+            key=(pid,node,tuple((i.get('id'),i.get('updated_at')) for i in records))
+            if key==self._quota_key and time.monotonic()<self._quota_until:
+                return self._quota_cache
+        same = key == self._quota_key
+        unique = self._quota_unique if same else True
+        for i in (() if same else records):
+            if i['id']==pid:
+                continue
+            try:
+                if i.get('provider_count'):
+                    unique=False
+                    break
+                data=yaml.safe_load((paths.PROFILES_DIR/i['file']).read_text('utf8'))
+                if any(x.get('name')==node for k in ('proxies','proxy-groups') for x in data.get(k) or []):
+                    unique=False
+                    break
+            except Exception:
+                unique=False
+                break
+        result=_node_quota(node,pid,unique)
+        with self._lock:
+            self._quota_unique = unique
+            self._quota_key,self._quota_cache=key,result
+            self._quota_until=time.monotonic()+15
+        return result
+
+    def bypass_options(self):
+        return dict(ok=True, presets=tools.PRESETS, selected=self.settings.get('bypass_apps',[]))
+
+    def set_bypass(self,names):
+        try:
+            apps=tools.app_list(names)
+        except ValueError as e:
+            return dict(ok=False,error=str(e))
+        with self._lock:
+            old=self.settings['bypass_apps']
+            if old==apps:
+                return dict(ok=True)
+            if self._relay_active and apps and tun_service.versions()[0]<3:
+                return dict(ok=False,error='请先在设置中升级 TUN 服务')
+            running=self.core_alive
+            apply=self.start_core if self._relay_active else self.reload_core
+            self.settings['bypass_apps']=apps
+            try:
+                if running and not apply()[0]:
+                    raise ValueError()
+                self._save_settings()
+                return dict(ok=True)
+            except Exception:
+                self.settings['bypass_apps']=old
+                if running and not apply()[0]:
+                    return dict(ok=False,error='恢复连接失败，请检查内核与 TUN 状态')
+                return dict(ok=False,error='未能应用，已恢复原名单')
+
+    def query_route(self,host):
+        return tools.lookup(host,self.settings['mode'],self.get_rules()['rules'],self.get_connections()['connections'])
+
+    def check_network(self,online=False):
+        result={}
+        try:
+            name,_,v6=tun_service.route_snapshot()
+            result['物理出口']=name
+            result['IPv6 默认路由']='可用' if v6 else '无'
+        except OSError as e:
+            result['物理出口']=str(e)
+        result['系统代理']='由本程序接管' if self.system_proxy_active() else '未接管'
+        result['TUN']=self._network_warning or ('使用服务' if self._relay_active else
+                         '管理员模式' if self.settings['tun_mode'] and self.core_alive else '未启用')
+        result['代理内核']='运行中' if self.core_alive else '未运行'
+        if self.core_alive:
+            state = self.get_state()
+            node = state.get('current_node') or {}
+            result['当前出口'] = '直连' if state['mode']=='direct' else node.get('name','未选择')
+            if state['mode']!='direct':
+                delay = node.get('delay')
+                result['最近测速'] = f'{delay} ms' if delay else '暂无记录'
+        if online is True and self.core_alive:
+            urls={'国内站点':'https://www.baidu.com/','Google':'https://www.gstatic.com/generate_204',
+                  'YouTube':'https://www.youtube.com/','ChatGPT':'https://chatgpt.com/'}
+            def resolve():
+                try:
+                    socket.getaddrinfo('www.baidu.com',443)
+                    return '解析成功'
+                except OSError:
+                    return '解析失败'
+            port=self.settings['mixed_port']
+            with ThreadPoolExecutor(max_workers=5) as pool:
+                jobs={k:pool.submit(tools.network_probe,url,port) for k,url in urls.items()}
+                jobs['系统 DNS']=pool.submit(resolve)
+                for k,job in jobs.items():
+                    result[k]=job.result()
+        return dict(ok=True,results=result)
+
+    def _choose_file(self,kind,restore):
+        import webview
+        suffix='clb' if kind=='backup' else 'txt'
+        response=self._window.create_file_dialog(
+            webview.FileDialog.OPEN if restore else webview.FileDialog.SAVE,
+            allow_multiple=False,save_filename='' if restore else time.strftime('ClashLite-%Y%m%d-%H%M%S.')+suffix,
+            file_types=(f'Clash Lite (*.{suffix})',))
+        if not response:
+            return None
+        p=Path(response[0] if isinstance(response,(list,tuple)) else response)
+        if p.suffix.lower()!='.'+suffix:
+            raise ValueError('文件扩展名不正确')
+        return p
+
+    def export_diagnostics(self):
+        try:
+            dest=self._choose_file('logs',False)
+            if not dest:
+                return dict(canceled=True)
+            content='Clash Lite '+paths.APP_VERSION+'\n'+tools.safe_log(self.get_logs()['lines'])
+            tools.save_new(dest,content.encode('utf8'))
+            return dict(ok=True)
+        except Exception:
+            return dict(ok=False,error='请另选一个新的文本文件')
+
+    def manage_backup(self,action,password):
+        if action not in ('backup','restore') or not isinstance(password,str) or not 10<=len(password)<=256:
+            return dict(ok=False,error='密码长度需为 10 至 256 位')
+        try:
+            path=self._choose_file('backup',action=='restore')
+            if not path:
+                return dict(canceled=True)
+            if action=='backup':
+                with self._lock:
+                    items=[]
+                    total=0
+                    for i in self.index['items']:
+                        p=(paths.PROFILES_DIR/i['file']).resolve()
+                        if p.parent!=paths.PROFILES_DIR.resolve():
+                            raise ValueError()
+                        total+=p.stat().st_size
+                        if total>tools.LIMIT or len(items)>=100:
+                            raise ValueError()
+                        items.append(dict(name=i['name'],url=i.get('url',''),text=p.read_text('utf8')))
+                    doc=dict(items=items,rules=self.settings['custom_rules'],apps=self.settings['bypass_apps'])
+                tools.save_new(path,tools.archive(password,data=doc))
+                return dict(ok=True,count=len(items))
+            with path.open('rb') as f:
+                doc=tools.archive(password,blob=f.read(tools.LIMIT+52))
+            return self._restore_items(doc)
+        except FileExistsError:
+            return dict(ok=False,error='已有同名文件，请另存')
+        except Exception:
+            return dict(ok=False,error='操作失败，请检查密码、文件完整性及权限（上限 16 MB / 100 个订阅）')
+
+    def _restore_items(self,doc):
+        rows=doc['items']
+        if not isinstance(rows,list) or len(rows)>100:
+            raise ValueError()
+        rules=_clean_custom_rules(doc['rules'])
+        apps=tools.app_list(doc.get('apps',[]))
+        prepared=[]
+        for row in rows:
+            text,stats=_parse_profile_text(row['text'])
+            url=row['url']
+            if not isinstance(url,str) or (url and not _valid_subscription_url(url)):
+                raise ValueError()
+            pid=uuid.uuid4().hex[:12]
+            item=dict(id=pid,name=str(row['name'])[:56]+' · 恢复',file=pid+'.yaml',url=url,
+                      source='url' if url else 'file',updated_at=int(time.time()),**stats)
+            prepared.append((item,text))
+        with self._lock:
+            old=len(self.index['items'])
+            created=[]
+            try:
+                for i,text in prepared:
+                    path=paths.PROFILES_DIR/i['file']
+                    with path.open('x',encoding='utf8') as f:
+                        created.append(path)
+                        f.write(text)
+                    self.index['items'].append(i)
+                self._save_index()
+            except Exception:
+                del self.index['items'][old:]
+                for p in created:
+                    p.unlink(missing_ok=True)
+                raise
+        return dict(ok=True,count=len(rows),rules=rules,apps=apps)

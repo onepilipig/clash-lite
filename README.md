@@ -2,7 +2,11 @@
 
 自研轻量 Clash 客户端，Windows 与 Android 分别适配桌面和手机界面（支持浅色「云白」、深色「夜蓝」与跟随系统主题），代理内核为本地编译的开源 [mihomo](https://github.com/MetaCubeX/mihomo) v1.19.35。
 
-## Android v1.1.3 和 Windows v1.0.0
+## Windows v1.2.0 和 Android v1.1.4
+
+Windows 新增按进程绕过、分流查询、网络诊断和加密备份，改进全局出口选择与日志隐私保护。详见 [Windows 说明](windows/README.md)。
+
+Android 新增外网检测、连续失败自动恢复与 Google Play 下载兼容设置，改进模式切换和重启后的设置恢复。
 
 手机首页可以连接、切换模式、测速和查看流量。点击左上角菜单管理节点、订阅和分流规则。在「设置 → 国内常用应用绕过」中可只添加抖音，也可选择多个应用。默认关闭。开启后所选应用即使在全局模式下也绕过 VPN，更改时手机 VPN 可能短暂重连。详见 [Android 说明](android/README.md)。
 
@@ -23,18 +27,18 @@
 
 ## 下载
 
-**Windows v1.0.0** 启动时自动检查已安装的 TUN 服务。服务有新版时，确认一次管理员授权即可[原地升级](dist/使用说明.md#更新已安装的-windows-服务)，无需卸载重装。本次只更新 Android，Windows 和独立内核沿用原安装包。Android 沿用旧版 Android Debug 签名，以支持覆盖安装。
+**Windows v1.2.0** 启动时自动检查已安装的 TUN 服务。服务有新版时，确认一次管理员授权即可[原地升级](dist/使用说明.md#更新已安装的-windows-服务)，无需卸载重装。本次联合发布使用安卓版本标签 v1.1.4，下载时请按平台选择对应文件。Android 沿用旧版 Android Debug 签名，以支持覆盖安装。
 
 <!-- downloads:start -->
 
 | 平台 | 版本号 | 安装包 | 说明 |
 |---|---|---|---|
-| Windows 单文件版 (x64) | **v1.0.0** | [ClashLite-v1.0.0.exe](https://github.com/onepilipig/clash-lite/releases/download/v1.1.3/ClashLite-v1.0.0.exe) | 直接运行，升级时保留 data 目录 |
-| Windows 便携版 (x64) | **v1.0.0** | [ClashLite-Portable-v1.0.0.zip](https://github.com/onepilipig/clash-lite/releases/download/v1.1.3/ClashLite-Portable-v1.0.0.zip) | 完整解压后运行目录中的 ClashLite.exe |
-| Android 主应用 (ARM64) | **v1.1.3** | [ClashLite-Android-v1.1.3.apk](https://github.com/onepilipig/clash-lite/releases/download/v1.1.3/ClashLite-Android-v1.1.3.apk) | 手机安装此包即可，已内置内核 |
-| Android 独立内核 (ARM64) | **v1.19.35** | [ClashLite-Core-v1.19.35.apk](https://github.com/onepilipig/clash-lite/releases/download/v1.1.3/ClashLite-Core-v1.19.35.apk) | 可选，同版本无需重复安装 |
+| Windows 单文件版 (x64) | **v1.2.0** | [ClashLite-v1.2.0.exe](https://github.com/onepilipig/clash-lite/releases/download/v1.1.4/ClashLite-v1.2.0.exe) | 直接运行，升级时保留 data 目录 |
+| Windows 便携版 (x64) | **v1.2.0** | [ClashLite-Portable-v1.2.0.zip](https://github.com/onepilipig/clash-lite/releases/download/v1.1.4/ClashLite-Portable-v1.2.0.zip) | 完整解压后运行目录中的 ClashLite.exe |
+| Android 主应用 (ARM64) | **v1.1.4** | [ClashLite-Android-v1.1.4.apk](https://github.com/onepilipig/clash-lite/releases/download/v1.1.4/ClashLite-Android-v1.1.4.apk) | 手机安装此包即可，已内置内核 |
+| Android 独立内核 (ARM64) | **v1.19.35** | [ClashLite-Core-v1.19.35.apk](https://github.com/onepilipig/clash-lite/releases/download/v1.1.4/ClashLite-Core-v1.19.35.apk) | 可选，同版本无需重复安装 |
 
-[SHA-256 校验清单](https://github.com/onepilipig/clash-lite/releases/download/v1.1.3/SHA256SUMS-v1.1.3.txt) · [全部版本](https://github.com/onepilipig/clash-lite/releases)
+[SHA-256 校验清单](https://github.com/onepilipig/clash-lite/releases/download/v1.1.4/SHA256SUMS-v1.1.4.txt) · [全部版本](https://github.com/onepilipig/clash-lite/releases)
 
 <!-- downloads:end -->
 

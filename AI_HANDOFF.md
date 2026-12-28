@@ -2,14 +2,14 @@
 
 ## 接手时先确认
 
-本记录以 Windows v1.0.0 为基线。先运行 `git status -sb`、`git log -3 --oneline` 和 `git tag --sort=-version:refname`，对照 [发布页](https://github.com/onepilipig/clash-lite/releases) 确认实际进度。保留用户的未提交更改。安装与功能说明见 [README](README.md) 和 [功能使用文档](dist/功能使用文档.md)。
+本记录以 Windows v1.2.0 和 Android v1.1.4 为基线。先运行 `git status -sb`、`git log -3 --oneline` 和 `git tag --sort=-version:refname`，对照 [发布页](https://github.com/onepilipig/clash-lite/releases) 确认实际进度。保留用户的未提交更改。安装与功能说明见 [README](README.md) 和 [功能使用文档](dist/功能使用文档.md)。
 
 | 组件 | 版本与入口 |
 |---|---|
-| Windows | v1.0.0，版本号在 `windows/paths.py`，入口为 `windows/main.py` |
-| Android | 主应用 v1.1.3，版本码 10，arm64-v8a。沿用历史 Android Debug 签名，独立内核 v1.19.35 |
+| Windows | v1.2.0，版本号在 `windows/paths.py`，入口为 `windows/main.py` |
+| Android | 主应用 v1.1.4，版本码 11，arm64-v8a。沿用历史 Android Debug 签名，独立内核 v1.19.35 |
 | 内核 | 内置 mihomo v1.19.35。独立内核包和主程序各自管理版本 |
-| Windows 服务 | ClashLiteTun，服务标记 v2。服务协议未变，内核已移除本机编译路径 |
+| Windows 服务 | ClashLiteTun，服务标记 v3。应用绕过名单依赖新版服务，内核已移除本机编译路径 |
 
 ## 保护正在运行的客户端
 
@@ -55,6 +55,12 @@ git diff --check
 v1.0.0 的回归套件共 26 项，使用临时数据、模拟注册表和服务操作。真实内核仅用测试配置与本机 HTTP 站点验证。不要把 `smoke_backend.py` 当成同样隔离的测试，它会操作系统代理。
 
 尚需在独立 Windows 环境验证跨屏拖动、真实双 VPN 冲突和睡眠唤醒。当前出口检查针对开启时的 IPv4 路由，不覆盖所有分段路由，也未实现运行中自动换网卡。Android 真机不在本轮测试范围内。
+
+## Windows v1.2.0 与 Android v1.1.4 联合发布
+
+- Windows 详见 [维护说明](windows/README.md)。39 项隔离测试、界面回归与两个包的离线自检通过。保留现有 data，实机 TUN 升级和双 VPN 换网需另测。
+- Android 详见 [维护说明](android/README.md)。已验证规则与模式切换、代理组就绪、检测失败恢复以及重启读取设置。九组视口、JVM 测试和独立 x86_64 模拟器通过，真机隔夜和 Play 下载仍需验证。发布包仅含 ARM64。
+- 本次将两个平台的真实版本号保留在文件名中。Android 的 checkApp 直接比较最新发布标签，因此标签和校验清单跟随 Android v1.1.4。执行第 4 步的两条命令时均追加 --android-release。后续如单独更新 Windows，先考虑 Android 的更新提示。
 
 ## Android v1.1.3 回归与发布
 

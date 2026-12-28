@@ -180,7 +180,10 @@ class RuntimeTests(unittest.TestCase):
             start.assert_not_called()
             save.assert_not_called()
             row.flags, row.alias = 1, 'WLAN'
-            self.assertEqual(tun_service.interface(), 'WLAN')
+            with patch.object(tun_service,'route_snapshot',return_value=('WLAN',b'',None)):
+                self.assertEqual(tun_service.interface(), 'WLAN')
+            with patch.object(tun_service,'route_snapshot',return_value=('Other',b'',None)):
+                self.assertRaises(OSError,tun_service.interface)
             row.kind = 131
             self.assertRaises(OSError, tun_service.interface)
 
@@ -380,6 +383,187 @@ class RuntimeTests(unittest.TestCase):
         profile.write_text('proxies: [{name: Local, type: direct}]\nrules: ["MATCH,DIRECT"]')
         self.assertEqual(b.start_core(), (True, ''))
         return profile
+
+    def test_fallback_policy(self):
+        base={'proxy-groups':[{'name':'Group'}]}
+        for key in ('DIRECT','REJECT','PASS','Missing','Group'):
+            self.assertEqual(backend._build_simple_rules(dict(base,rules=['MATCH,'+key]))[-1],'MATCH,Group')
+        self.assertRaises(ValueError,backend._build_simple_rules,{'proxies':[{'name':'D','type':'direct'}]})
+
+    def test_global_safety(self):
+        b=self.b
+        b.core_alive=True
+        values={'GLOBAL':{'now':'Group'},'Group':{'now':'DIRECT','all':['DIRECT']}}
+        with patch.object(b,'_api',return_value={'proxies':values}) as api:
+            self.assertFalse(b.set_mode('global')['ok'])
+            values['Group']['now']='Group'
+            self.assertFalse(b.set_mode('global')['ok'])
+            self.assertEqual(b.settings['mode'],'rule')
+            values['Group']['now']='Server'
+            values['Server']={'type':'WireGuard'}
+            self.assertTrue(b.set_mode('global')['ok'])
+            api.side_effect=OSError()
+            self.assertFalse(b.set_mode('direct')['ok'])
+            self.assertEqual(b.settings['mode'],'global')
+
+    def test_bypass_inputs_and_failure(self):
+        b=self.b
+        for values in [['a,b.exe'],['a.exe\n'],['a.exe']*65,['../bad.exe'],['notexe'],['*']]:
+            self.assertFalse(b.set_bypass(values)['ok'])
+        self.assertTrue(b.set_bypass(['QQ.exe','qq.exe'])['ok'])
+        b.core_alive=True
+        with patch.object(b,'reload_core',side_effect=[(False,'failed'),(True,'')]):
+            self.assertFalse(b.set_bypass(['Test App.exe'])['ok'])
+        self.assertEqual(b.settings['bypass_apps'],['QQ.exe'])
+
+    def test_bypass_actual_core(self):
+        b=self.b
+        p=self.start_local()
+        p.write_text('proxies: [{name: Sample, type: socks5, server: 127.0.0.1, port: 1}]\nrules: ["MATCH,DIRECT"]')
+        self.assertTrue(b.reload_core()[0])
+        self.assertTrue(b.select_proxy('GLOBAL','Sample')['ok'])
+        self.assertTrue(b.set_bypass(['QQ.exe'])['ok'])
+        self.assertTrue(b.set_mode('global')['ok'])
+        rules=b.get_rules()['rules']
+        self.assertEqual((rules[0]['payload'].lower(),rules[-1]['proxy']),('qq.exe','GLOBAL'))
+        self.assertFalse(b.select_proxy('GLOBAL','DIRECT')['ok'])
+        self.assertTrue(b.set_mode('direct')['ok'])
+        self.assertTrue(b.set_mode('rule')['ok'])
+        self.assertTrue(b.set_bypass([])['ok'])
+        self.assertEqual(b.get_rules()['rules'][-1]['proxy'],'DIRECT')
+
+    def test_backup_and_import(self):
+        b=self.b
+        root=paths.DATA_DIR
+        path=root/'check.clb'
+        self.start_local()
+        b.index['items'][0].update(name='Example',url='https://example.invalid/a?secret=demo')
+        pw='unit-test-only'
+        with patch.object(b,'_choose_file',return_value=path):
+            self.assertTrue(b.manage_backup('backup',pw)['ok'])
+            self.assertNotIn(b'example.invalid',path.read_bytes())
+            self.assertFalse(b.manage_backup('backup',pw)['ok'])
+            self.assertFalse(b.manage_backup('restore',pw+'1')['ok'])
+            self.assertTrue(b.manage_backup('restore',pw)['ok'])
+            self.assertEqual(len(b.index['items']),2)
+            self.assertEqual(b.index['active'],'local')
+            self.assertNotIn('secret',str(b.get_profiles()))
+            blob=bytearray(path.read_bytes())
+            blob[-1]^=1
+            path.write_bytes(blob)
+            self.assertFalse(b.manage_backup('restore',pw)['ok'])
+            self.assertEqual(len(b.index['items']),2)
+
+    def test_private_logs(self):
+        line='12:20:18 level=warning timeout https://example.invalid/a?id=demo 192.0.2.1'
+        self.assertEqual(backend.tools.safe_log([line]),'12:20:18 WARNING 连接超时')
+
+    def test_lookup(self):
+        rules=[dict(type='DomainSuffix',payload='example.com',proxy='DIRECT'),dict(type='Match',payload='',proxy='Group')]
+        query=backend.tools.lookup
+        self.assertIn('DIRECT',query('https://www.example.com/page','rule',rules,[])['label'])
+        self.assertIn('Group',query('otherexample.com','rule',rules,[])['label'])
+        conns=[dict(metadata={'host':'example.com'},rule='Match',chains=['Sample'])]
+        self.assertIn('Sample',query('example.com','rule',rules,conns)['label'])
+        self.assertIn('候选',query('other.org','rule',[dict(type='GeoIP',payload='CN',proxy='DIRECT')]+rules,[])['label'])
+
+    def test_network_resume(self):
+        b=self.b
+        b._relay_if='LAN'
+        lan=('LAN',b'a',None)
+        wifi=('WiFi',b'b',None)
+        with patch.object(tun_service,'route_snapshot',side_effect=[lan,OSError('conflict'),wifi,wifi,wifi,wifi]), \
+                patch.object(b,'_build_runtime_config',return_value=(True,'')),patch.object(b,'_refresh_proxies'), \
+                patch.object(b,'_api') as api:
+            for t in (5,10,15): b._check_network(t)
+            api.assert_not_called()
+            b._check_network(20)
+            self.assertEqual(b._relay_if,'WiFi')
+            b._check_network(100)
+            b._check_network(105)
+            self.assertEqual(api.call_count,2)
+
+    def test_route_ipv6_conflict(self):
+        a=Mock(alias='LAN',flags=1,tunnel=0,kind=6)
+        b=Mock(alias='Other',flags=1,tunnel=0,kind=6)
+        routes=[(socket.AF_INET,1,a,b''),(socket.AF_INET6,1,b,b'')]
+        with patch.object(tun_service,'_defaults',return_value=routes):
+            self.assertRaises(OSError,tun_service.route_snapshot)
+            b.alias='LAN'
+            self.assertEqual(tun_service.route_snapshot()[0],'LAN')
+            b.flags=0
+            self.assertRaises(OSError,tun_service.route_snapshot)
+
+    def test_quota_conflict(self):
+        import os,json
+        b=self.b
+        with patch.dict(os.environ, LOCALAPPDATA=str(paths.DATA_DIR)):
+            d=paths.DATA_DIR/'ClashLite'
+            d.mkdir()
+            q=dict(node='X',month='2026-01',used=10,limit=100,warning_at=80,updated=1)
+            (d/'quota.json').write_text(json.dumps(q))
+            (paths.PROFILES_DIR/'x.yaml').write_text('proxies: [{name: X}]')
+            b.index['items']=[dict(id='a'),dict(id='b',file='x.yaml')]
+            self.assertIsNone(b._read_quota('X','a'))
+            (d/'quota.json').write_text(json.dumps(dict(q,profile_id='a')))
+            b._quota_until=0
+            self.assertEqual(b._read_quota('X','a')['used'],10)
+            self.assertIsNone(b._read_quota('X','b'))
+
+    def test_process_routing_loopback(self):
+        # One local endpoint, one isolated mixed port. No Internet or system proxy.
+        class Endpoint(BaseHTTPRequestHandler):
+            def do_HEAD(self):
+                self.send_response(204)
+                self.end_headers()
+            def log_message(self,*args):
+                pass
+        b=self.b
+        with ThreadingHTTPServer(('127.0.0.1',0),Endpoint) as endpoint:
+            threading.Thread(target=endpoint.serve_forever,daemon=True).start()
+            try:
+                path=self.start_local()
+                path.write_text('proxies: [{name: Local, type: direct}]\nrules: ["MATCH,REJECT"]')
+                self.assertTrue(b.reload_core()[0])
+                url=f'http://127.0.0.1:{endpoint.server_port}/'
+                def probe():
+                    return backend.tools.network_probe(url,b.settings['mixed_port'])
+                self.assertNotIn('204',probe())
+                self.assertTrue(b.set_bypass([Path(sys.executable).name])['ok'])
+                self.assertIn('204',probe())
+                self.assertTrue(b.set_bypass([])['ok'])
+                self.assertNotIn('204',probe())
+            finally:
+                endpoint.shutdown()
+
+    def test_diagnostics_offline(self):
+        b = self.b
+        with patch.object(tun_service,'route_snapshot',return_value=('LAN',b'',None)), \
+                patch.object(backend.tools,'network_probe') as net, patch.object(socket,'getaddrinfo') as dns:
+            b.core_alive=True
+            self.assertEqual(b.check_network()['results']['物理出口'],'LAN')
+            dns.assert_not_called()
+            net.assert_not_called()
+            net.return_value='HTTP 204'
+            self.assertIn('Google',b.check_network(True)['results'])
+            self.assertEqual(net.call_count,4)
+            dns.assert_called_once()
+
+    def test_app_service_parameters(self):
+        b = self.b
+        self.start_local()
+        with patch.object(backend, '_is_admin', return_value=False), \
+                patch.object(tun_service,'interface',return_value='LAN'), \
+                patch.object(tun_service,'status',return_value=tun_service.STOPPED), \
+                patch.object(tun_service,'versions',return_value=(2,3)) as versions, \
+                patch.object(tun_service,'start') as start:
+            self.assertTrue(b.set_setting('tun_mode',True)['ok'])
+            self.assertFalse(b.set_bypass(['Demo.exe'])['ok'])
+            versions.return_value=(3,3)
+            self.assertTrue(b.set_bypass(['Demo.exe'])['ok'])
+            self.assertEqual(start.call_args.args[2],['Demo.exe'])
+            self.assertTrue(b.set_bypass([])['ok'])
+            self.assertEqual(len(start.call_args.args),2)
 
     def test_real_core(self):
         b = self.b

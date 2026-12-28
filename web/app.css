@@ -473,3 +473,51 @@ button:disabled { cursor: default; }
   .pi-act { flex-wrap:wrap; }
   .cmd-r #connActionBtn { display:inline-flex; align-items:center; justify-content:center; }
 }
+
+/* Windows quick controls and local tools */
+.desk-tools,.desk-group,.desk-dialog header,.desk-dialog footer{display:flex;align-items:center;gap:8px}
+.desk-tools{flex:none;flex-wrap:wrap}
+.desk-tools button{flex:1;border:1px solid var(--border);background:var(--surface);color:var(--text-2);font:inherit;font-size:12px;font-weight:600;min-height:34px;border-radius:10px;cursor:pointer}
+.desk-tools button:hover,.desk-tools button.active{background:var(--accent-soft);color:var(--accent);border-color:var(--accent-ghost)}
+#routeAlert{color:var(--warn);padding:8px 14px;background:var(--warn-soft);border-radius:10px;font-size:12px}
+.desk-dialog{color:var(--text);background:var(--surface);padding:22px;border:1px solid var(--border);width:min(490px,90vw);max-height:88vh;border-radius:18px;box-shadow:0 24px 64px #0d143933;font-size:13px}
+.desk-dialog::backdrop{background:#0e17355c}
+.desk-dialog form{display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
+.desk-dialog header{justify-content:space-between}
+.desk-dialog footer{justify-content:flex-end}
+.desk-dialog h2{font-size:17px;margin:0}
+.desk-dialog p{margin:0;color:var(--text-2);line-height:1.75;font-size:12px}
+.desk-dialog .text-input,.desk-dialog textarea{width:100%;font-size:13px}
+.desk-dialog textarea{display:block;min-height:68px;height:72px;margin-top:8px}
+.desk-apps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.desk-apps label{display:flex;align-items:center;gap:5px;cursor:pointer;border-radius:8px;padding:7px;background:var(--surface-2)}
+.desk-apps label:has(:checked),.desk-result{background:var(--accent-soft);color:var(--accent)}
+.desk-apps input{accent-color:var(--accent)}
+.desk-result{padding:12px;border-radius:10px;overflow-wrap:anywhere}
+.desk-result:empty{display:none}
+.desk-check>div{display:flex;align-items:center;justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--border);gap:10px}
+.desk-check b{text-align:right;font-size:12px}
+@media(min-width:861px){
+  .desk-home{gap:12px}
+  .desk-home .grid2{min-height:280px}
+  .desk-home .stat .sb,.desk-home #cnFoot{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .desk-home .stat>div{min-width:0}
+  .desk-home .stat-ic{flex-shrink:0}
+}
+@media(min-width:861px) and (max-height:720px){
+  .desk-home,.desk-home .grid2,.desk-home .grid4{gap:9px}
+  .desk-home .card{padding:10px 13px}
+  .desk-home .card-h{margin-bottom:5px}
+  .desk-home .grid2{min-height:230px}
+  .desk-home .stat{gap:7px}
+  .desk-home .stat-ic{width:29px;height:29px}
+  .desk-home .cn-list{margin-top:7px;padding-top:6px;gap:4px}
+  .desk-home .cn-row{padding:3px 6px}
+  .desk-home .cn-row:nth-child(n+4){display:none}
+  .desk-home .cn-foot{padding-top:6px}
+  .desk-home .chart{min-height:65px}
+  .desk-home .traffic:has(.node-quota:not([hidden])) .chart{min-height:36px}
+  .desk-home .node-quota{margin-top:5px;padding-top:4px}
+  .desk-home .node-quota progress{margin:4px 0}
+  .desk-home .hero .bigswitch{width:48px;height:48px}
+}

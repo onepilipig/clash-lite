@@ -229,7 +229,9 @@ class Tray:
     def _set_mode(self, mode):
         def handler(icon=None, item=None):
             try:
-                self.backend.set_mode(mode)
+                result = self.backend.set_mode(mode)
+                if not result.get('ok'):
+                    ctypes.windll.user32.MessageBoxW(None, result.get('error','模式切换失败'), 'Clash Lite', 0x30)
             except Exception as e:
                 log.warning('托盘切换模式失败: %s', e)
         return handler
@@ -311,7 +313,30 @@ class Tray:
             log.warning('托盘启动失败: %s', e)
 
 
+def _offline_check():
+    # Run before the single-instance mutex, profile discovery or IPC.
+    import subprocess
+    import desktop_tools
+    try:
+        data = {'items': [], 'rules': ['MATCH,DIRECT']}
+        key = secrets.token_hex(16)
+        payload = desktop_tools.archive(key, data=data)
+        if desktop_tools.archive(key, blob=payload) != data:
+            return 2
+        for resource in [paths.ICON_FILE, paths.BUNDLED_MMDB, paths.WEB_DIR/'index.html',
+                         paths.WEB_DIR/'app.js', paths.WEB_DIR/'app.css']:
+            if not resource.stat().st_size:
+                return 3
+        check = subprocess.run([str(paths.CORE_EXE),'lite-check'], timeout=15,
+                               capture_output=True, creationflags=0x08000000)
+        return 0 if not check.returncode and b'ClashLiteTun/revision=3;' in check.stdout else 4
+    except Exception:
+        return 5
+
+
 def main():
+    if sys.argv[1:] == ['--self-check']:
+        return _offline_check()
     _enable_dpi_awareness()
     sub_url, sub_name = _extract_clash_scheme_url()
     mutex = single_instance(sub_url, sub_name)

@@ -1,5 +1,24 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_all
+from PyInstaller.utils.win32.versioninfo import (
+    VSVersionInfo, FixedFileInfo, StringFileInfo, StringTable, StringStruct, VarFileInfo, VarStruct
+)
+from pathlib import Path
+from runpy import run_path
+
+app_version = run_path(str(Path(SPECPATH).parent / 'windows' / 'paths.py'))['APP_VERSION']
+numbers = tuple(map(int, app_version.split('.'))) + (0,)
+metadata = VSVersionInfo(
+    ffi=FixedFileInfo(filevers=numbers, prodvers=numbers, fileType=1),
+    kids=[StringFileInfo([StringTable('040904B0', [
+        StringStruct('FileDescription', 'Clash Lite for Windows'),
+        StringStruct('ProductName', 'Clash Lite'),
+        StringStruct('FileVersion', app_version),
+        StringStruct('ProductVersion', app_version),
+        StringStruct('OriginalFilename', 'ClashLite.exe'),
+    ])]), VarFileInfo([VarStruct('Translation', [1033, 1200])])],
+)
+
 
 datas = [
     ('../web/index.html', 'web'),
@@ -53,5 +72,6 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    version=metadata,
     icon=['../assets/app.ico'],
 )
