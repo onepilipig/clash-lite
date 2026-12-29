@@ -20,7 +20,7 @@ def app_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
-APP_VERSION = '1.2.0'
+APP_VERSION = '1.2.1'
 
 RES = res_root()
 WEB_DIR = RES / 'web'

@@ -478,9 +478,9 @@ function paintOverview() {
   sw.closest('.hero').classList.toggle('connected', connected);
   document.getElementById('heroTitle').textContent = S.changingProxy ? '正在切换…' :
     !st.profile ? '添加第一个订阅' : !running ? '内核未运行' : sys ?
-    (IS_AND ? 'VPN 已开启' : '系统代理已开启') : tunOn ? '仅 TUN 已开启' : '代理未开启';
+    (IS_AND ? 'VPN 已开启' : '系统代理已开启') : tunOn ? 'TUN 已开启' : '代理未开启';
   document.getElementById('heroSub').textContent = !st.profile ? '点击左侧按钮导入链接或文件' :
-    !running ? '点击左侧按钮重新启动' : !sys ? (tunOn ? '系统代理已关闭 · TUN 仍在运行' : '点击左侧按钮连接') :
+    !running ? '点击左侧按钮重新启动' : !sys ? (tunOn ? (st.mode === 'direct' ? '直连模式 · 流量不经过代理节点' : '全局虚拟网卡接管中 · 无需开启系统代理') : '点击左侧按钮连接') :
     st.mode === 'direct' ? '直连模式 · 流量不经过代理节点' :
     IS_AND ? (st.mode === 'rule' ? '按规则分流' : '全局代理') :
       (tunOn ? 'TUN 已开启 · ' : '') + '本地端口 ' + st.mixed_port;
@@ -1529,13 +1529,15 @@ function paintSettings(c) {
       '<div style="display:flex;gap:8px;align-items:center">' +
         (!st.is_admin && !installed ? '<button class="btn sm" id="btnAdmin">提权重启</button>' : '') +
         '<button class="switch' + (s.tun_mode ? ' on' : '') + '" id="swTun"' + (S.serviceBusy ? ' disabled' : '') + '><i></i></button>' +
-      '</div></div>';
+      '</div></div>' +
+    '<div class="srow"><div><b>屏蔽 QUIC (UDP 443)</b><div class="sb">拒绝浏览器 HTTP/3 走易丢包的 UDP 443，强制回落稳定的 TCP HTTPS（开 TUN 推荐）</div></div>' +
+      '<button class="switch' + (s.block_quic ? ' on' : '') + '" id="swBlockQuic"><i></i></button></div>';
 
   const startCard = IS_AND ? '' :
       '<div class="card">' +
         '<div class="card-h"><h3>启动与托盘</h3></div>' +
         '<div class="srow"><div><b>开机自启</b><div class="sb">登录 Windows 后自动运行 Clash Lite</div></div><button class="switch' + (s.auto_start ? ' on' : '') + '" id="swAutoStart"><i></i></button></div>' +
-        '<div class="srow"><div><b>启动时自动开启系统代理</b><div class="sb">内核就绪后自动启用系统代理，适合配合开机自启使用</div></div><button class="switch' + (s.auto_system_proxy ? ' on' : '') + '" id="swAutoSys"><i></i></button></div>' +
+        '<div class="srow"><div><b>启动时自动开启系统代理</b><div class="sb">内核就绪后自动启用系统代理（开启 TUN 时自动跳过，避免冲突）</div></div><button class="switch' + (s.auto_system_proxy ? ' on' : '') + '" id="swAutoSys"><i></i></button></div>' +
         '<div class="srow"><div><b>启动时最小化到托盘</b><div class="sb">不弹出主窗口，只显示右下角托盘图标</div></div><button class="switch' + (s.start_hidden ? ' on' : '') + '" id="swStartHidden"><i></i></button></div>' +
         '<div class="srow"><div><b>关闭窗口时最小化到托盘</b><div class="sb">点 × 不退出程序，内核继续在后台运行</div></div><button class="switch' + (s.close_to_tray ? ' on' : '') + '" id="swCloseToTray"><i></i></button></div>' +
         '<div class="srow"><div><b>关联 clash:// 一键导入协议</b><div class="sb">在浏览器点击机场「一键导入 Clash」时自动唤起本程序导入订阅</div></div><button class="switch' + (s.url_scheme ? ' on' : '') + '" id="swUrlScheme"><i></i></button></div>' +
@@ -1625,6 +1627,7 @@ function paintSettings(c) {
       if (r) {
         if (r.ok) {
           if (key === 'simple_rules') toast(!cur ? '极简规则已开启，规则已精简为 7 条' : '已恢复订阅原规则');
+          if (key === 'block_quic') toast(!cur ? '已屏蔽 QUIC (UDP 443)' : '已恢复 QUIC (UDP 443)');
           if (key === 'url_scheme') toast(!cur ? '已关联 clash:// 一键导入协议' : '已取消 clash:// 协议关联');
           await refreshState(); paintSettings(c);
         } else toast(r.error || '设置失败', true);
@@ -1646,6 +1649,7 @@ function paintSettings(c) {
   bindSw('swStartHidden', 'start_hidden');
   bindSw('swCloseToTray', 'close_to_tray');
   bindSw('swSimpleRules', 'simple_rules');
+  bindSw('swBlockQuic', 'block_quic');
   bindSw('swUrlScheme', 'url_scheme');
 
   const geoBtn = document.getElementById('updateGeo');

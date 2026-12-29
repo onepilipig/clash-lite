@@ -46,6 +46,7 @@ DEFAULT_SETTINGS = {
     'start_hidden': False,
     'auto_update': True,
     'simple_rules': False,
+    'block_quic': True,
     'tun_mode': False,
     'system_proxy': False,
     'theme': 'light',
@@ -55,7 +56,7 @@ DEFAULT_SETTINGS = {
 ALLOWED_SETTINGS = {
     'allow_lan', 'auto_start', 'auto_system_proxy',
     'close_to_tray', 'start_hidden', 'auto_update',
-    'simple_rules', 'tun_mode', 'url_scheme',
+    'simple_rules', 'block_quic', 'tun_mode', 'url_scheme',
 }
 MODES = ('rule', 'global', 'direct')
 THEMES = ('light', 'dark', 'system')
@@ -555,6 +556,7 @@ class Backend:
         self._route_error = ''
         self._relay_if = None
         self._relay_active = False
+        self._suspended_sysproxy = False
         self._route_check = self._last_loop = self._recover_after = 0
         self._route_snapshot = self._pending_route = None
         self._network_warning = self._mode_warning = ''
@@ -827,12 +829,14 @@ class Backend:
             cfg['tun'] = {'enable': False}
             dns = dict(cfg['dns']) if isinstance(cfg.get('dns'), dict) else {}
             dns.update({'enable': True, 'enhanced-mode': 'redir-host'})
-            dns.setdefault('nameserver', ['https://223.5.5.5/dns-query', 'https://1.1.1.1/dns-query'])
+            dns.setdefault('default-nameserver', ['223.5.5.5', '119.29.29.29'])
+            dns.setdefault('nameserver', ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query'])
             cfg['dns'] = dns
         elif self.settings.get('tun_mode'):
             cfg['tun'] = {
                 'enable': True,
                 'stack': 'mixed',
+                'mtu': 1500,
                 'device': tun_service.NAME,
                 'auto-route': True,
                 'auto-detect-interface': True,
@@ -877,6 +881,9 @@ class Backend:
             if self.settings['mode'] == 'global':
                 cfg['mode'] = 'rule'
                 rules = ['MATCH,GLOBAL']
+        if self.settings.get('block_quic'):
+            rules = ['AND,((NETWORK,UDP),(DST-PORT,443)),REJECT'] + rules
+        if apps:
             rules = [f'PROCESS-NAME,{name},DIRECT' for name in apps] + rules
         cfg['rules'] = rules
 
@@ -1154,6 +1161,7 @@ class Backend:
 
     def _give_up(self):
         self._want_core = False
+        self._suspended_sysproxy = False
         log.error('内核连续重启失败，已暂停重试')
         if self.settings.get('system_proxy'):
             self.set_system_proxy(False)
@@ -1185,11 +1193,27 @@ class Backend:
                 if not ok:
                     log.error('第 %d 次自动重启失败: %s', self._crash_count, err)
                     self._want_core = True
+                    if self._crash_count >= 2 and self.settings.get('system_proxy'):
+                        try:
+                            sysproxy.disable(paths.SYSPROXY_BACKUP)
+                            self.settings['system_proxy'] = False
+                            self._suspended_sysproxy = True
+                            self._save_settings()
+                            self._notify_tray()
+                            log.warning('内核暂未恢复，已临时释放系统代理以防断网')
+                        except Exception as e:
+                            log.warning('临时释放系统代理失败: %s', e)
                     if self._crash_count >= 5:
                         self._give_up()
+                elif self._suspended_sysproxy:
+                    self._suspended_sysproxy = False
+                    if not self.settings.get('tun_mode'):
+                        self.set_system_proxy(True)
                 return
             if self._relay_active and tun_service.status() != tun_service.RUNNING:
                 log.warning('TUN 服务已停止，恢复普通模式')
+                self._relay_active = False
+                self._tun_warning = 'TUN 服务已意外停止，已切回普通模式'
                 self.settings['tun_mode'] = False
                 self._save_settings()
                 self.restart_core()
@@ -1318,7 +1342,7 @@ class Backend:
                 ok, err = self.start_core()
             if not ok:
                 log.error('启动时内核启动失败: %s', err)
-            elif self.settings.get('auto_system_proxy') and not self._tun_warning:
+            elif self.settings.get('auto_system_proxy') and not self.settings.get('tun_mode') and not self._tun_warning:
                 r = self.set_system_proxy(True)
                 if r.get('ok'):
                     log.info('已按设置自动开启系统代理')
@@ -1412,6 +1436,7 @@ class Backend:
                 'start_hidden': bool(st.get('start_hidden')),
                 'auto_update': bool(st.get('auto_update')),
                 'simple_rules': bool(st.get('simple_rules')),
+                'block_quic': bool(st.get('block_quic', True)),
                 'tun_mode': bool(st.get('tun_mode')),
                 'url_scheme': sysproxy.is_url_scheme_registered(),
                 'theme': st.get('theme', 'light'),
@@ -1798,10 +1823,13 @@ class Backend:
     def set_system_proxy(self, on):
         with self._lock:
             on = bool(on)
+            self._suspended_sysproxy = False
             try:
                 if on:
                     if not (self.core_alive and self._proc is not None and self._proc.poll() is None):
                         return {'ok': False, 'error': '内核未运行，无法开启系统代理'}
+                    if self._relay_active or self.settings.get('tun_mode'):
+                        return {'ok': False, 'error': 'TUN 模式已接管全局流量，请先关闭 TUN 再开启系统代理'}
                     sysproxy.enable('127.0.0.1', int(self.settings['mixed_port']), paths.SYSPROXY_BACKUP)
                     self.settings['system_proxy'] = True
                 else:
@@ -1893,7 +1921,7 @@ class Backend:
             old = self.settings.get(key)
             self.settings[key] = value
             self._save_settings()
-            if key == 'simple_rules' and self._active_item():
+            if key in ('simple_rules', 'block_quic') and self._active_item():
                 ok, err = self.reload_core()
                 if not ok:
                     self.settings[key] = old
@@ -1909,6 +1937,9 @@ class Backend:
                     self._save_settings()
                     self.restart_core()
                     return dict(ok=False, error=err)
+                if key == 'tun_mode' and value and self.settings.get('system_proxy'):
+                    self.set_system_proxy(False)
+                    log.info('开启 TUN 后已自动关闭系统代理以避免 Fake-IP 冲突')
             self._notify_tray()
             return {'ok': True}
 
@@ -2385,6 +2416,17 @@ class Backend:
             except Exception:
                 pass
             return
+        if self._relay_active and self._proc is not None and self._proc.poll() is None and (resumed or snap[0] != old):
+            try:
+                tun_service.stop()
+                apps = self.settings.get('bypass_apps', [])
+                if apps:
+                    tun_service.start(self.settings['mixed_port'], self._proc.pid, apps)
+                else:
+                    tun_service.start(self.settings['mixed_port'], self._proc.pid)
+            except OSError as e:
+                self._network_warning = f'TUN 服务重载失败：{e}'
+                return
         self._route_snapshot=snap
         self._pending_route=None
         self._network_warning=''

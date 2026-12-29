@@ -302,7 +302,8 @@ class Tray:
             menu = pystray.Menu(
                 pystray.MenuItem('显示主界面', self._show, default=True),
                 pystray.MenuItem('系统代理', self._toggle_proxy,
-                                 checked=lambda item: self.backend.system_proxy_active()),
+                                 checked=lambda item: self.backend.system_proxy_active(),
+                                 enabled=lambda item: not self.backend.settings.get('tun_mode')),
                 pystray.MenuItem('代理模式', mode_menu),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem('退出 Clash Lite', self._quit),
@@ -329,7 +330,7 @@ def _offline_check():
                 return 3
         check = subprocess.run([str(paths.CORE_EXE),'lite-check'], timeout=15,
                                capture_output=True, creationflags=0x08000000)
-        return 0 if not check.returncode and b'ClashLiteTun/revision=3;' in check.stdout else 4
+        return 0 if not check.returncode and b'ClashLiteTun/revision=4;' in check.stdout else 4
     except Exception:
         return 5
 

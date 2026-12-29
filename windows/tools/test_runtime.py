@@ -582,6 +582,109 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(b.core_alive)
         self.assertEqual(b.reload_core(), (True, ''))
 
+    def test_tun_and_sysproxy_mutual_exclusion(self):
+        self.start_local()
+        b = self.b
+        self.assertTrue(b.set_system_proxy(True)['ok'])
+        self.assertTrue(b.system_proxy_active())
+        with patch.object(backend, '_is_admin', return_value=False), \
+                patch.object(tun_service, 'status', return_value=tun_service.STOPPED), \
+                patch.object(tun_service, 'interface', return_value='WLAN'):
+            self.assertTrue(b.set_setting('tun_mode', True)['ok'])
+            self.assertFalse(b.settings['system_proxy'])
+            self.assertFalse(sysproxy.current()['enabled'])
+            res = b.set_system_proxy(True)
+            self.assertFalse(res['ok'])
+            self.assertIn('TUN', res['error'])
+            cfg = yaml.safe_load(paths.RUNTIME_CONFIG.read_text('utf8'))
+            self.assertEqual(cfg['dns']['default-nameserver'], ['223.5.5.5', '119.29.29.29'])
+            self.assertEqual(cfg['dns']['nameserver'], ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query'])
+            self.assertTrue(b.set_setting('tun_mode', False)['ok'])
+        # Startup with tun_mode + auto_system_proxy must not dual-enable system proxy.
+        b.settings.update(tun_mode=True, auto_system_proxy=True)
+        with patch.object(b, '_try_import_cfw'), patch.object(b, 'update_tun_service', return_value={'ok': True}), \
+                patch.object(b, 'start_core', return_value=(True, '')), \
+                patch.object(b, 'set_system_proxy') as enable, patch.object(b, '_sampler_loop'), \
+                patch.object(b, '_autoupdate_loop'):
+            b.startup()
+        enable.assert_not_called()
+
+    def test_admin_tun_mtu_configured(self):
+        b = self.b
+        b.index = {'active': 'local', 'items': [{'id': 'local', 'file': 'test.yaml'}]}
+        (paths.PROFILES_DIR / 'test.yaml').write_text('proxies: [{name: Local, type: direct}]\nrules: ["MATCH,DIRECT"]')
+        b.settings['tun_mode'] = True
+        self.assertTrue(b._build_runtime_config()[0])
+        cfg = yaml.safe_load(paths.RUNTIME_CONFIG.read_text('utf8'))
+        self.assertEqual(cfg['tun']['mtu'], 1500)
+
+    def test_crash_releases_sysproxy_early_and_restores(self):
+        b = self.b
+        b._want_core = b.core_alive = True
+        b._proc = Mock()
+        b._proc.poll.return_value = 1
+        b.settings['system_proxy'] = True
+        sysproxy.enable('127.0.0.1', 7897, paths.SYSPROXY_BACKUP)
+        with patch.object(backend.time, 'monotonic') as clock, \
+                patch.object(b, 'start_core', side_effect=[(False, 'err1'), (False, 'err2')]), \
+                self.assertLogs(level='ERROR'):
+            clock.return_value = 100
+            b._tick()
+            self.assertTrue(sysproxy.current()['enabled'])
+            clock.return_value = 105
+            b._tick()
+            self.assertFalse(sysproxy.current()['enabled'])
+            self.assertTrue(b._suspended_sysproxy)
+        # Verify recovery restores system proxy when core comes back alive.
+        b._proc.poll.return_value = 1
+        b.core_alive = False
+        b._next_restart_at = 0
+        def fake_start():
+            b._proc.poll.return_value = None
+            b.core_alive = True
+            return True, ''
+        with patch.object(b, 'start_core', side_effect=fake_start):
+            b._tick()
+        self.assertFalse(b._suspended_sysproxy)
+        self.assertTrue(b.settings['system_proxy'])
+        self.assertTrue(sysproxy.current()['enabled'])
+
+    def test_network_resume_restarts_active_relay(self):
+        b = self.b
+        b._relay_if = 'LAN'
+        b._relay_active = True
+        b._proc = Mock(pid=4321)
+        b._proc.poll.return_value = None
+        b.settings['bypass_apps'] = ['QQ.exe']
+        lan = ('LAN', b'a', None)
+        wifi = ('WiFi', b'b', None)
+        with patch.object(tun_service, 'route_snapshot', side_effect=[lan, wifi, wifi]), \
+                patch.object(b, '_build_runtime_config', return_value=(True, '')), \
+                patch.object(b, '_refresh_proxies'), patch.object(b, '_api') as api, \
+                patch.object(tun_service, 'stop') as stop, patch.object(tun_service, 'start') as start:
+            b._check_network(5)
+            b._check_network(10)
+            b._check_network(15)
+            api.assert_called_once()
+            stop.assert_called_once()
+            start.assert_called_once_with(b.settings['mixed_port'], 4321, ['QQ.exe'])
+
+    def test_block_quic_setting_and_lookup(self):
+        b = self.b
+        self.start_local()
+        self.assertTrue(b.get_state()['settings']['block_quic'])
+        rules = b.get_rules()['rules']
+        self.assertTrue(any(r['type'] == 'AND' and '443' in r['payload'] and r['proxy'] == 'REJECT' for r in rules))
+        pred = backend.tools.lookup('example.com', 'rule', [
+            dict(type='AND', payload='((NETWORK,UDP),(DST-PORT,443))', proxy='REJECT'),
+            dict(type='DomainSuffix', payload='example.com', proxy='DIRECT'),
+        ], [])
+        self.assertIn('规则预测 · DomainSuffix', pred['label'])
+        self.assertTrue(b.set_setting('block_quic', False)['ok'])
+        self.assertFalse(b.get_state()['settings']['block_quic'])
+        rules_off = b.get_rules()['rules']
+        self.assertFalse(any(r['type'] == 'AND' and '443' in r['payload'] for r in rules_off))
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

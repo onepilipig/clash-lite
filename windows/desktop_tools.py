@@ -68,6 +68,8 @@ def lookup(host,mode,rules,connections):
     for rule in rules:
         typ=rule['type'].replace('-','').lower()
         v=rule['payload'].lower()
+        if typ == 'and' and 'udp' in v and '443' in v and str(rule.get('proxy') or '').upper() in ('REJECT', 'REJECT-DROP'):
+            continue
         if typ not in ('domain','domainsuffix','domainkeyword','match'):
             uncertain=True
             continue

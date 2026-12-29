@@ -2,14 +2,14 @@
 
 ## 接手时先确认
 
-本记录以 Windows v1.2.0 和 Android v1.1.4 为基线。先运行 `git status -sb`、`git log -3 --oneline` 和 `git tag --sort=-version:refname`，对照 [发布页](https://github.com/onepilipig/clash-lite/releases) 确认实际进度。保留用户的未提交更改。安装与功能说明见 [README](README.md) 和 [功能使用文档](dist/功能使用文档.md)。
+本记录以 Windows v1.2.1 和 Android v1.1.4 为基线。先运行 `git status -sb`、`git log -3 --oneline` 和 `git tag --sort=-version:refname`，对照 [发布页](https://github.com/onepilipig/clash-lite/releases) 确认实际进度。保留用户的未提交更改。安装与功能说明见 [README](README.md) 和 [功能使用文档](dist/功能使用文档.md)。
 
 | 组件 | 版本与入口 |
 |---|---|
-| Windows | v1.2.0，版本号在 `windows/paths.py`，入口为 `windows/main.py` |
+| Windows | v1.2.1，版本号在 `windows/paths.py`，入口为 `windows/main.py` |
 | Android | 主应用 v1.1.4，版本码 11，arm64-v8a。沿用历史 Android Debug 签名，独立内核 v1.19.35 |
 | 内核 | 内置 mihomo v1.19.35。独立内核包和主程序各自管理版本 |
-| Windows 服务 | ClashLiteTun，服务标记 v3。应用绕过名单依赖新版服务，内核已移除本机编译路径 |
+| Windows 服务 | ClashLiteTun，服务标记 v4。补齐 `fake-ip-filter`、`store-fake-ip` 与 `mtu: 1500`，应用绕过名单依赖新版服务，内核已移除本机编译路径 |
 
 ## 保护正在运行的客户端
 
@@ -55,6 +55,13 @@ git diff --check
 v1.0.0 的回归套件共 26 项，使用临时数据、模拟注册表和服务操作。真实内核仅用测试配置与本机 HTTP 站点验证。不要把 `smoke_backend.py` 当成同样隔离的测试，它会操作系统代理。
 
 尚需在独立 Windows 环境验证跨屏拖动、真实双 VPN 冲突和睡眠唤醒。当前出口检查针对开启时的 IPv4 路由，不覆盖所有分段路由，也未实现运行中自动换网卡。Android 真机不在本轮测试范围内。
+
+## Windows v1.2.1（TUN 稳定性修复，未打 GitHub Release 标签）
+
+- 服务模式 `ClashLiteTun` 升级至 v4（`relayConfig` 补齐 `fake-ip-filter`、`profile.store-fake-ip: true` 与 `tun.mtu: 1500`），管理员模式 TUN 同步设置 `mtu: 1500`。
+- TUN 与系统代理严格互斥（开机自动系统代理跳过 TUN、开启 TUN 自动关闭系统代理、TUN 运行时禁止再开系统代理并禁用托盘菜单项），根治跨进程 Fake-IP 黑洞。
+- 服务模式用户态默认 DNS 改用国内 `default-nameserver` + 阿里/腾讯 DoH；内核崩溃连续失败第 2 次即临时释放系统代理并在恢复后还原；休眠唤醒或换网后同步重启 `relay.exe`；新增默认开启的「屏蔽 QUIC (UDP 443)」开关并让分流查询跳过该规则。
+- 44 项隔离测试（`windows/tools/test_runtime.py`）、`node --check` 与隔离构建单文件/便携包 `--self-check` 通过。暂未推新标签（若需单独发布 Windows GitHub Release，注意先评估 Android `checkApp` 标签比较逻辑）。
 
 ## Windows v1.2.0 与 Android v1.1.4 联合发布
 

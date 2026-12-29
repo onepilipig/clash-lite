@@ -38,7 +38,7 @@ func runLiteCommand() {
 	case "lite-install", "lite-remove", "lite-update":
 		err = manageService(os.Args)
 	case "lite-check":
-		fmt.Println("ClashLiteTun/revision=3;")
+		fmt.Println("ClashLiteTun/revision=4;")
 		_, err = executor.ParseWithBytes(relayConfig(7897, []string{"Test App.exe"}))
 	default:
 		return
@@ -245,12 +245,45 @@ func waitState(service *mgr.Service, want svc.State) error {
 // Accept only a bounded set of executable basenames from the service caller.
 var appName = regexp.MustCompile(`^[\pL\pN_.() +\-]{1,80}\.[eE][xX][eE]$`)
 
+var fakeIPFilter = []string{
+	"*.lan",
+	"*.local",
+	"*.localhost",
+	"localhost.ptlogin2.qq.com",
+	"localhost.sec.qq.com",
+	"*.msftconnecttest.com",
+	"*.msftncsi.com",
+	"captive.apple.com",
+	"connectivitycheck.gstatic.com",
+	"connectivitycheck.platform.hicloud.com",
+	"detectportal.firefox.com",
+	"time.*.com",
+	"time.*.gov",
+	"time.*.edu.cn",
+	"time.*.apple.com",
+	"time-ios.apple.com",
+	"ntp.*.com",
+	"*.ntp.org.cn",
+	"+.pool.ntp.org",
+	"stun.*.*",
+	"stun.*.*.*",
+	"+.stun.*.*",
+	"+.stun.*.*.*",
+	"*.mcdn.bilivideo.cn",
+	"lens.l.google.com",
+	"*.srv.nintendo.net",
+	"*.stun.playstation.net",
+	"xbox.*.microsoft.com",
+	"*.xboxlive.com",
+}
+
 func relayConfig(port int, apps []string) []byte {
 	rules := make([]string, 0, len(apps)+1)
 	for _, app := range apps {
 		rules = append(rules, "PROCESS-NAME,"+app+",DIRECT")
 	}
 	raw, _ := json.Marshal(append(rules, "MATCH,LocalCore"))
+	filterRaw, _ := json.Marshal(fakeIPFilter)
 	lookup := "off"
 	if len(apps) > 0 {
 		lookup = "strict"
@@ -258,10 +291,13 @@ func relayConfig(port int, apps []string) []byte {
 	return []byte(fmt.Sprintf(`log-level: warning
 mode: rule
 find-process-mode: "%s"
+profile:
+  store-fake-ip: true
 tun:
   enable: true
   device: ClashLiteTun
   stack: mixed
+  mtu: 1500
   auto-route: true
   auto-detect-interface: true
   dns-hijack: ["any:53"]
@@ -269,11 +305,12 @@ dns:
   enable: true
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16
+  fake-ip-filter: %s
   nameserver: [223.5.5.5, 119.29.29.29]
 proxies:
   - {name: LocalCore, type: socks5, server: 127.0.0.1, port: %d, udp: true}
 rules: %s
-`, lookup, port, raw))
+`, lookup, filterRaw, port, raw))
 }
 
 type tunService struct{}

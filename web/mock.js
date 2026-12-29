@@ -54,7 +54,7 @@ window.Mock = {
           current_node: { group: this.mode === 'global' ? 'GLOBAL' : 'Proxy', name: curName, type: 'Trojan', delay: nd ? nd.delay : null },
           traffic: { up: 168000000, down: 1240000000, up_rate: last[0], down_rate: last[1], points: pts },
           conn_count: this.conns.length, tcp: 4, udp: 0,
-          settings: { allow_lan: this.allowLan, auto_start: true, auto_system_proxy: this.autoSys, close_to_tray: true, start_hidden: false, auto_update: this.autoUpdate, simple_rules: this.simpleRules, tun_mode: this.tunMode, theme: this.theme, custom_rule_count: this.customRules.length, data_dir: '.\\data' }
+          settings: { allow_lan: this.allowLan, auto_start: true, auto_system_proxy: this.autoSys, close_to_tray: true, start_hidden: false, auto_update: this.autoUpdate, simple_rules: this.simpleRules, block_quic: this.blockQuic !== false, tun_mode: this.tunMode, theme: this.theme, custom_rule_count: this.customRules.length, data_dir: '.\\data' }
         };
       }
       case 'get_proxies': {
@@ -91,6 +91,7 @@ window.Mock = {
         if (args[0] === 'auto_update') this.autoUpdate = !!args[1];
         if (args[0] === 'allow_lan') this.allowLan = !!args[1];
         if (args[0] === 'simple_rules') this.simpleRules = !!args[1];
+        if (args[0] === 'block_quic') this.blockQuic = !!args[1];
         if (args[0] === 'tun_mode') this.tunMode = !!args[1];
         if (args[0] === 'auto_system_proxy') this.autoSys = !!args[1];
         return { ok: true };
