@@ -1,6 +1,10 @@
-# Clash Lite Android v1.1.4
+# Clash Lite Android v1.1.5
 
 Android 使用独立的 `app/src/main/assets/web`，请勿从仓库根目录 `web/` 覆盖，也不要把测试数据打进 APK。手机首页左上角打开侧栏，右上角进入设置。状态栏和系统手势区域由系统管理。
+
+## 更新与分流
+
+检查更新时，从近期 20 条发布记录中筛选正式版、已上传的带版本号 Android 主包，忽略桌面端和独立内核。规则模式下开启 Google Play 下载兼容后，会在宽泛的 .cn 直连前补充 googleapis.cn 代理规则，保留已有自定义规则和明确的域名选择。
 
 ## 连接与恢复
 

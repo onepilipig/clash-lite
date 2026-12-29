@@ -327,7 +327,7 @@ function paintSide() {
   document.querySelector('.brand small').textContent = (IS_AND ? 'Android' : 'Windows') + (st.app_version ? ' · v' + st.app_version : '');
   document.getElementById('sideDot').className = 'dot' + (st.core_running ? '' : ' off');
   document.getElementById('sideTitle').textContent = st.core_running ? '内核运行中' : '内核未运行';
-  const tunTag = (!IS_AND && st.settings && st.settings.tun_mode) ? ' · TUN' : '';
+  const tunTag = (!IS_AND && st.settings && st.settings.tun_mode) ? (st.tun_recovering ? ' · TUN 恢复中' : ' · TUN') : '';
   document.getElementById('sideSub').innerHTML = 'mihomo ' + esc(st.core_version || '—') + tunTag + '<br>混合端口 ' + esc(st.mixed_port);
 }
 
@@ -458,16 +458,16 @@ function paintOverview() {
   if (!sw) return;
 
   const alert = document.getElementById('routeAlert');
-  alert.textContent = st.network_warning || (st.mode === 'global' && st.current_node?.name === 'DIRECT' ? '全局出口为直连，请检查节点' : '');
+  alert.textContent = st.tun_recovering ? 'TUN 尚未恢复，流量可能直连。正在重试。' : st.network_warning || (st.mode === 'global' && st.current_node?.name === 'DIRECT' ? '全局出口为直连，请检查节点' : '');
   alert.hidden = !alert.textContent;
   const tun = document.getElementById('quickTun');
   if (tun) {
-    tun.textContent = tunOn && running ? 'TUN 已开启' : 'TUN 未开启';
-    tun.classList.toggle('active', tunOn && running);
+    tun.textContent = st.tun_recovering ? 'TUN 恢复中' : tunOn && running ? 'TUN 已开启' : 'TUN 未开启';
+    tun.classList.toggle('active', tunOn && running && !st.tun_recovering);
   }
   const apps = document.querySelector('.desk-home [data-tool="apps"]');
   if(apps)apps.textContent = '应用绕过' + (st.bypass_apps?.length ? ' · '+st.bypass_apps.length : '');
-  const connected = running && (sys || tunOn);
+  const connected = running && (sys || tunOn) && !st.tun_recovering;
   const action = !st.profile ? '导入订阅' : !running ? '启动内核' :
     (sys ? '关闭' : '开启') + (IS_AND ? ' VPN' : '系统代理');
   sw.classList.toggle('on', sys);
@@ -478,9 +478,9 @@ function paintOverview() {
   sw.closest('.hero').classList.toggle('connected', connected);
   document.getElementById('heroTitle').textContent = S.changingProxy ? '正在切换…' :
     !st.profile ? '添加第一个订阅' : !running ? '内核未运行' : sys ?
-    (IS_AND ? 'VPN 已开启' : '系统代理已开启') : tunOn ? 'TUN 已开启' : '代理未开启';
+    (IS_AND ? 'VPN 已开启' : '系统代理已开启') : st.tun_recovering ? 'TUN 恢复中' : tunOn ? 'TUN 已开启' : '代理未开启';
   document.getElementById('heroSub').textContent = !st.profile ? '点击左侧按钮导入链接或文件' :
-    !running ? '点击左侧按钮重新启动' : !sys ? (tunOn ? (st.mode === 'direct' ? '直连模式 · 流量不经过代理节点' : '全局虚拟网卡接管中 · 无需开启系统代理') : '点击左侧按钮连接') :
+    !running ? '点击左侧按钮重新启动' : st.tun_recovering ? '正在等待转发服务恢复' : !sys ? (tunOn ? (st.mode === 'direct' ? '直连模式 · 流量不经过代理节点' : '全局虚拟网卡接管中 · 无需开启系统代理') : '点击左侧按钮连接') :
     st.mode === 'direct' ? '直连模式 · 流量不经过代理节点' :
     IS_AND ? (st.mode === 'rule' ? '按规则分流' : '全局代理') :
       (tunOn ? 'TUN 已开启 · ' : '') + '本地端口 ' + st.mixed_port;

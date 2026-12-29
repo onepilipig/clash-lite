@@ -58,7 +58,7 @@ const { chromium } = require('playwright-core'),
           if (m === 'set_mode' && r.ok && typeof a[1] === 'boolean') window.simpleRules = a[1];
           if (m === 'get_state') {
             Object.assign(r, {
-              app_version: '1.1.4',
+              app_version: '1.1.5',
               core_bundled: 'v1.19.35',
               connected_seconds: 3601,
               core_running: true,

@@ -2771,14 +2771,22 @@ object Core {
     }
 
     fun checkApp(): JSONObject {
-        val data = JSONObject(String(downloadBinary("https://api.github.com/repos/onepilipig/clash-lite/releases/latest", 524288)))
-        val tag = data.getString("tag_name")
-        fun version(s: String): Long {
-            val v = s.removePrefix("v")
-            require(v.matches(Regex("""[0-9]{1,3}([.][0-9]{1,3}){2}""")))
-            return v.split(".").fold(0L) { n, x -> n * 1000 + x.toInt() }
+        val releases = JSONArray(String(downloadBinary(
+            "https://api.github.com/repos/onepilipig/clash-lite/releases?per_page=20", 4 shl 20)))
+        val names = mutableListOf<String>()
+        for (i in 0 until releases.length()) {
+            val release = releases.getJSONObject(i)
+            if (release.optBoolean("draft") || release.optBoolean("prerelease")) continue
+            val assets = release.optJSONArray("assets") ?: continue
+            for (j in 0 until assets.length()) {
+                val asset = assets.getJSONObject(j)
+                if (asset.optString("state") == "uploaded" && asset.optLong("size") > 0)
+                    names.add(asset.optString("name"))
+            }
         }
-        return JSONObject().put("version",tag).put("available",version(tag)>version(appVersion))
+        val latest = newestAndroidVersion(names) ?: return err("近期发布中未找到带版本号的 Android 主应用")
+        return JSONObject().put("version","v$latest")
+            .put("available",appVersionCode(latest) > appVersionCode(appVersion))
     }
 
     fun backupContent(): ByteArray = synchronized(lock) {

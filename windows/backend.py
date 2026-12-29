@@ -556,7 +556,9 @@ class Backend:
         self._route_error = ''
         self._relay_if = None
         self._relay_active = False
-        self._suspended_sysproxy = False
+        self._suspended_sysproxy = None
+        self._relay_restart_pending = False
+        self._relay_recovery_until = 0.0
         self._route_check = self._last_loop = self._recover_after = 0
         self._route_snapshot = self._pending_route = None
         self._network_warning = self._mode_warning = ''
@@ -900,6 +902,8 @@ class Backend:
             return ''
 
     def _stop_core_proc(self):
+        self._relay_recovery_until = 0.0
+        self._relay_restart_pending = False
         if self._relay_active:
             try:
                 tun_service.stop()
@@ -1038,6 +1042,8 @@ class Backend:
                     self._relay_if = outbound
                 self._tun_warning = ''
                 self._route_snapshot = self._pending_route = None
+                self._relay_restart_pending = False
+                self._last_loop = self._recover_after = 0
             self._network_warning = ''
             self._ensure_controller_port()
             ok, err = self._build_runtime_config()
@@ -1161,7 +1167,7 @@ class Backend:
 
     def _give_up(self):
         self._want_core = False
-        self._suspended_sysproxy = False
+        self._suspended_sysproxy = None
         log.error('内核连续重启失败，已暂停重试')
         if self.settings.get('system_proxy'):
             self.set_system_proxy(False)
@@ -1195,9 +1201,8 @@ class Backend:
                     self._want_core = True
                     if self._crash_count >= 2 and self.settings.get('system_proxy'):
                         try:
-                            sysproxy.disable(paths.SYSPROXY_BACKUP)
+                            self._suspended_sysproxy = sysproxy.disable(paths.SYSPROXY_BACKUP)
                             self.settings['system_proxy'] = False
-                            self._suspended_sysproxy = True
                             self._save_settings()
                             self._notify_tray()
                             log.warning('内核暂未恢复，已临时释放系统代理以防断网')
@@ -1206,11 +1211,33 @@ class Backend:
                     if self._crash_count >= 5:
                         self._give_up()
                 elif self._suspended_sysproxy:
-                    self._suspended_sysproxy = False
+                    expected = self._suspended_sysproxy
+                    self._suspended_sysproxy = None
                     if not self.settings.get('tun_mode'):
-                        self.set_system_proxy(True)
+                        try:
+                            if sysproxy.proxy_state() == expected:
+                                if not self.set_system_proxy(True)['ok']:
+                                    log.warning('自动恢复系统代理失败')
+                            else:
+                                log.info('系统代理已被修改，跳过自动恢复')
+                        except OSError:
+                            log.warning('无法确认系统代理状态，跳过自动恢复')
                 return
-            if self._relay_active and tun_service.status() != tun_service.RUNNING:
+            service = tun_service.status() if self._relay_active else tun_service.RUNNING
+            if service != tun_service.RUNNING:
+                # Retry our own interrupted restart, not an unrelated manual service stop.
+                waking = self._last_loop and now - self._last_loop > 18
+                if (not self._relay_recovery_until and waking and
+                        service == tun_service.STOPPED and self.settings.get('tun_mode')):
+                    self._relay_recovery_until = now + 90
+                    self._relay_restart_pending = True
+                if self._relay_recovery_until > now and self.settings.get('tun_mode'):
+                    if service == tun_service.STOPPED and now >= self._route_check:
+                        self._route_check = now + 5
+                        self._check_network(now)
+                    return
+                self._relay_recovery_until = 0.0
+                self._relay_restart_pending = False
                 log.warning('TUN 服务已停止，恢复普通模式')
                 self._relay_active = False
                 self._tun_warning = 'TUN 服务已意外停止，已切回普通模式'
@@ -1218,6 +1245,7 @@ class Backend:
                 self._save_settings()
                 self.restart_core()
                 return
+            self._relay_recovery_until = 0.0
             if self.settings.get('tun_mode') and now >= self._route_check:
                 self._route_check = now + 5
                 self._check_network(now)
@@ -1408,6 +1436,7 @@ class Backend:
             'controller_port': int(st.get('controller_port', 9097)),
             'is_admin': _is_admin(),
             'tun_warning': self._tun_warning,
+            'tun_recovering': bool(self._relay_recovery_until),
             'network_warning': self._network_warning or self._mode_warning or (
                 '极简规则的代理组未选有效节点，请在节点页选择代理'
                 if mode == 'rule' and running and self._simple_target and
@@ -1823,7 +1852,7 @@ class Backend:
     def set_system_proxy(self, on):
         with self._lock:
             on = bool(on)
-            self._suspended_sysproxy = False
+            self._suspended_sysproxy = None
             try:
                 if on:
                     if not (self.core_alive and self._proc is not None and self._proc.poll() is None):
@@ -1834,6 +1863,9 @@ class Backend:
                     self.settings['system_proxy'] = True
                 else:
                     sysproxy.disable(paths.SYSPROXY_BACKUP)
+                    actual = sysproxy.current()
+                    if actual['enabled'] and actual['server'] == f"127.0.0.1:{self.settings['mixed_port']}":
+                        return {'ok': False, 'error': '系统代理仍指向本程序，关闭失败'}
                     self.settings['system_proxy'] = False
                 self._save_settings()
                 self._notify_tray()
@@ -1932,14 +1964,17 @@ class Backend:
                 # Port stays the same. Keep the system proxy intact during rollback.
                 self._crash_count = self._next_restart_at = 0
                 ok, err = self.start_core()
+                if ok and key == 'tun_mode' and value and self.settings.get('system_proxy'):
+                    result = self.set_system_proxy(False)
+                    ok = result['ok']
+                    err = result.get('error', '')
                 if not ok:
                     self.settings[key] = old
                     self._save_settings()
-                    self.restart_core()
+                    rollback = self.restart_core()
+                    if not rollback['ok']:
+                        err += '；恢复原模式失败：' + rollback['error']
                     return dict(ok=False, error=err)
-                if key == 'tun_mode' and value and self.settings.get('system_proxy'):
-                    self.set_system_proxy(False)
-                    log.info('开启 TUN 后已自动关闭系统代理以避免 Fake-IP 冲突')
             self._notify_tray()
             return {'ok': True}
 
@@ -2384,6 +2419,9 @@ class Backend:
         # Called by the existing sampler. A conflict never takes ownership of routes.
         resumed = self._last_loop and now-self._last_loop>18
         self._last_loop=now
+        # Preserve wake events across route confirmation, cooldown and retries.
+        if resumed and self._relay_active:
+            self._relay_restart_pending = True
         try:
             snap=tun_service.route_snapshot()
         except OSError as e:
@@ -2392,7 +2430,7 @@ class Backend:
             return
         if not self._route_snapshot and (not self._relay_if or snap[0]==self._relay_if):
             self._route_snapshot=snap
-        if not resumed and snap==self._route_snapshot and not self._network_warning:
+        if not resumed and not self._relay_restart_pending and snap==self._route_snapshot and not self._network_warning:
             return
         if self._pending_route!=snap:
             self._pending_route=snap
@@ -2403,6 +2441,8 @@ class Backend:
         self._recover_after=now+30
         old=self._relay_if
         if old:
+            if self._relay_active and snap[0] != old:
+                self._relay_restart_pending = True
             self._relay_if=snap[0]
         try:
             if not self._build_runtime_config()[0]:
@@ -2416,9 +2456,12 @@ class Backend:
             except Exception:
                 pass
             return
-        if self._relay_active and self._proc is not None and self._proc.poll() is None and (resumed or snap[0] != old):
+        if self._relay_restart_pending and self._relay_active and self._proc is not None and self._proc.poll() is None:
             try:
                 tun_service.stop()
+                # Keep the first deadline across retries. Traffic can bypass TUN until start succeeds.
+                if not self._relay_recovery_until:
+                    self._relay_recovery_until = now + 90
                 apps = self.settings.get('bypass_apps', [])
                 if apps:
                     tun_service.start(self.settings['mixed_port'], self._proc.pid, apps)
@@ -2426,7 +2469,11 @@ class Backend:
                     tun_service.start(self.settings['mixed_port'], self._proc.pid)
             except OSError as e:
                 self._network_warning = f'TUN 服务重载失败：{e}'
+                if self._relay_recovery_until:
+                    self._recover_after = now + 10
                 return
+        self._relay_recovery_until = 0.0
+        self._relay_restart_pending = False
         self._route_snapshot=snap
         self._pending_route=None
         self._network_warning=''

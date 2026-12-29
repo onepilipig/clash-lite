@@ -39,6 +39,22 @@ fun main() {
     check(withPlayRoutes(baseRules,null) == baseRules && withPlayRoutes(baseRules,"DIRECT") == baseRules)
     check(withPlayRoutes(filled,"Example") == filled)
     println("PASS: health epochs, cooldowns, offline, manual controls, proxy targets and Play rules")
+    val cn = "DOMAIN-SUFFIX,cn,DIRECT"
+    val api = "DOMAIN-SUFFIX,googleapis.cn,Example"
+    val old = listOf(cn,"GEOSITE,cn,DIRECT","GEOIP,CN,DIRECT","MATCH,Example")
+    val enhanced = withPlayRoutes(old,"Example")
+    check(enhanced.first() == api && enhanced[1] == cn)
+    check(withPlayRoutes(enhanced,"Example") == enhanced)
+    for (explicit in listOf("DOMAIN-SUFFIX,googleapis.cn,DIRECT","DOMAIN,services.googleapis.cn,REJECT")) {
+        val custom = withPlayRoutes(listOf(explicit)+old,"Example")
+        check(custom.first() == explicit && api !in custom)
+    }
+    check(newestAndroidVersion(listOf("ClashLite-v2.0.0.exe","ClashLite-Core-v1.19.35.apk",
+        "ClashLite-Android.apk","ClashLite-Android-v1.5.0-beta.apk")) == null)
+    check(newestAndroidVersion(listOf("ClashLite-Android-v1.9.9.apk","ClashLite-Android-v1.10.1.apk",
+        "ClashLite-Android-v1.1.4.apk")) == "1.10.1")
+    check(appVersionCode("v1.1.5") > appVersionCode("1.1.4"))
+    println("PASS: Play .cn priority, explicit exceptions, Android release assets")
     val douyin = "com.ss.android.ugc.aweme"
     val lite = "com.ss.android.ugc.aweme.lite"
     val play = "com.android.vending"

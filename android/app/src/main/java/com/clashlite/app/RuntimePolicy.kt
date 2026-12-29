@@ -275,5 +275,34 @@ internal fun withPlayRoutes(rules: List<*>, target: String?): List<*> {
                 (it[0].equals("DOMAIN-KEYWORD",true) && host.contains(name))
         }
     }.map { "DOMAIN-SUFFIX,$it,$target" }
-    return rules.take(pos) + extra + rules.drop(pos)
+    val result = (rules.take(pos) + extra + rules.drop(pos)).toMutableList()
+    // An explicit subscription choice wins. The broad .cn shortcut alone
+    // should not swallow Google's China API endpoints.
+    val suffix = "googleapis.cn"
+    val explicit = protected.any {
+        val pattern = it[1].lowercase()
+        pattern == suffix || pattern.endsWith(".$suffix") ||
+            (it[0].equals("DOMAIN-KEYWORD", true) && suffix.contains(pattern))
+    }
+    if (!explicit) {
+        val cn = parts.indexOfFirst {
+            it.size >= 3 && it[0].equals("DOMAIN-SUFFIX",true) &&
+                it[1].equals("cn",true) && it[2].equals("DIRECT",true)
+        }
+        val insert = if (cn in 0 until pos) cn else pos
+        result.add(insert, "DOMAIN-SUFFIX,$suffix,$target")
+    }
+    return result
 }
+
+private val androidAsset = Regex("""ClashLite-Android-v([0-9]{1,3}(?:\.[0-9]{1,3}){2})\.apk""")
+
+internal fun appVersionCode(value: String): Long {
+    val components = value.removePrefix("v").split('.')
+    require(components.size == 3 && components.all { it.length in 1..3 && it.all { c -> c in '0'..'9' } })
+    return components.fold(0L) { n, x -> n * 1000 + x.toInt() }
+}
+
+internal fun newestAndroidVersion(assets: List<String>): String? =
+    assets.mapNotNull { androidAsset.matchEntire(it)?.groupValues?.get(1) }
+        .maxByOrNull(::appVersionCode)

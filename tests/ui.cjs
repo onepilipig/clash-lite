@@ -37,6 +37,17 @@ async function check(browser, platform, width, height, theme) {
   }
   await page.evaluate(() => navigate('overview'));
   if (platform === 'win') {
+    const message = await page.evaluate(() => {
+      const saved = S.state;
+      try {
+        S.state = {...saved, profile: {}, system_proxy:false, core_running:true,
+          settings:{...saved.settings,tun_mode:true}, tun_recovering:true};
+        paintOverview();
+        return ['heroTitle','quickTun','routeAlert'].map(id=>document.getElementById(id).textContent);
+      } finally { S.state = saved; paintOverview(); }
+    });
+    assert.deepEqual(message.slice(0,2), ['TUN 恢复中','TUN 恢复中']);
+    assert.match(message[2], /流量可能直连/);
     await page.evaluate(async()=>{
       const orig=Mock.call.bind(Mock);
       Mock.selected=[];

@@ -649,6 +649,153 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(b.settings['system_proxy'])
         self.assertTrue(sysproxy.current()['enabled'])
 
+    def test_resume_same_interface_after_route_error_and_cooldown(self):
+        b = self.b
+        b._relay_if = 'LAN'
+        b._relay_active = True
+        b._proc = Mock(pid=4321)
+        b._proc.poll.return_value = None
+        b._recover_after = 115
+        lan = ('LAN', b'a', None)
+        with patch.object(tun_service, 'route_snapshot', side_effect=[lan, OSError(), lan, lan, lan, lan]), \
+                patch.object(b, '_build_runtime_config', return_value=(True, '')), \
+                patch.object(b, '_refresh_proxies'), patch.object(b, '_api') as api:
+            for t in (5, 100, 105, 110):
+                b._check_network(t)
+            tun_service.stop.assert_not_called()
+            for t in (115, 120):
+                b._check_network(t)
+            api.assert_called_once()
+            tun_service.stop.assert_called_once()
+            tun_service.start.assert_called_once_with(b.settings['mixed_port'], 4321)
+            self.assertFalse(b._relay_restart_pending)
+
+    def test_resume_same_interface_once_per_wake(self):
+        b = self.b
+        b._relay_if = 'LAN'
+        b._relay_active = True
+        b._proc = Mock(pid=4321)
+        b._proc.poll.return_value = None
+        with patch.object(tun_service, 'route_snapshot', return_value=('LAN', b'a', None)), \
+                patch.object(b, '_build_runtime_config', return_value=(True, '')), \
+                patch.object(b, '_refresh_proxies'), patch.object(b, '_api'):
+            for t in (5, 100, 105, 110, 200, 205, 210):
+                b._check_network(t)
+            self.assertEqual(tun_service.start.call_count, 2)
+            self.assertEqual(tun_service.stop.call_count, 2)
+
+    def test_tun_rolls_back_when_proxy_disable_fails(self):
+        self.start_local()
+        b = self.b
+        self.assertTrue(b.set_system_proxy(True)['ok'])
+        with patch.object(backend, '_is_admin', return_value=False), \
+                patch.object(tun_service, 'status', return_value=tun_service.STOPPED), \
+                patch.object(tun_service, 'interface', return_value='WLAN'):
+            for error in (PermissionError('denied'), None):
+                with self.subTest(error=error), patch.object(sysproxy, 'disable', side_effect=error):
+                    result = b.set_setting('tun_mode', True)
+                    self.assertFalse(result['ok'])
+                    self.assertFalse(b.settings['tun_mode'])
+                    self.assertFalse(b._relay_active)
+                    self.assertTrue(b.core_alive)
+                    self.assertTrue(b.system_proxy_active())
+                    self.assertFalse(yaml.safe_load(paths.RUNTIME_CONFIG.read_text('utf8')).get('tun', {}).get('enable'))
+
+    def test_crash_respects_external_proxy_changes(self):
+        b = self.b
+        def recover():
+            b._proc.poll.return_value = None
+            b.core_alive = True
+            return True, ''
+        for before, change in ((True, {'ProxyServer': ['external:8000', 1]}),
+                               (False, {'ProxyServer': ['external:8000', 1], 'ProxyEnable': [1, 4]}),
+                               (False, {'ProxyOverride': ['custom', 1]}),
+                               (False, {'ProxyEnable': [1, 4]})):
+            with self.subTest(before=before, change=change):
+                self.reg.clear()
+                self.reg.update(ProxyEnable=[0, 4], ProxyServer=['old', 1])
+                b._proc = Mock()
+                b._proc.poll.return_value = 1
+                b._want_core = True
+                b._crash_count = 1
+                b._next_restart_at = 0
+                b.settings['system_proxy'] = True
+                sysproxy.enable('127.0.0.1', b.settings['mixed_port'], paths.SYSPROXY_BACKUP)
+                if before:
+                    self.reg.update(change)
+                with patch.object(b, 'start_core', return_value=(False, 'mock')), self.assertLogs(level='ERROR'):
+                    b._tick()
+                if not before:
+                    self.reg.update(change)
+                expected = self.reg.copy()
+                b._next_restart_at = 0
+                with patch.object(b, 'start_core', side_effect=recover):
+                    b._tick()
+                self.assertEqual(self.reg, expected)
+                self.assertFalse(b.settings['system_proxy'])
+                self.assertFalse(b._suspended_sysproxy)
+
+    def _mock_relay_ticks(self):
+        b = self.b
+        b._proc = Mock(pid=4321)
+        b._proc.poll.return_value = None
+        b._relay_active = b._want_core = b.core_alive = True
+        b.settings.update(tun_mode=True, system_proxy=False, bypass_apps=['Test.exe'])
+        b._relay_if = 'LAN'
+        b._last_loop = 5
+        self.enterContext(patch.object(tun_service, 'route_snapshot', return_value=('LAN', b'a', None)))
+        self.enterContext(patch.multiple(b, _build_runtime_config=Mock(return_value=(True,'')),
+            _api=Mock(return_value={}), _refresh_proxies=Mock(), _check_global=Mock(),
+            restart_core=Mock(), _save_settings=Mock()))
+        self.addCleanup(setattr,b,'_proc',None)
+        return b
+
+    def test_retry_interrupted_relay_without_losing_tun(self):
+        b = self._mock_relay_ticks()
+        tun_service.start.side_effect = [OSError('temporary'),None]
+        with patch.object(tun_service,'status',return_value=tun_service.STOPPED), patch.object(backend.time,'monotonic') as clock:
+            for clock.return_value in [100,105,110]:
+                b._tick()
+            self.assertTrue(b.get_state()['tun_recovering'])
+            self.assertEqual(tun_service.start.call_count,1)
+            clock.return_value = 115
+            b._tick()
+            self.assertEqual(tun_service.start.call_count,2)
+            tun_service.start.assert_called_with(b.settings['mixed_port'],4321,['Test.exe'])
+            self.assertTrue(b.settings['tun_mode'])
+            self.assertFalse(b._relay_recovery_until)
+            b.restart_core.assert_not_called()
+            self.assertFalse(b.settings['system_proxy'])
+
+    def test_relay_retry_deadline_not_extended(self):
+        b = self._mock_relay_ticks()
+        tun_service.start.side_effect = OSError('persistent')
+        with patch.object(tun_service,'status',return_value=tun_service.STOPPED), patch.object(backend.time,'monotonic') as clock:
+            for clock.return_value in range(100,196,5):
+                b._tick()
+        self.assertFalse(b.settings['tun_mode'])
+        self.assertFalse(b.settings['system_proxy'])
+        self.assertFalse(b._relay_recovery_until)
+        b.restart_core.assert_called_once()
+        self.assertLessEqual(tun_service.start.call_count,9)
+
+    def test_running_relay_start_failure_survives_next_tick(self):
+        b = self._mock_relay_ticks()
+        tun_service.start.side_effect = [OSError('temporary'),None]
+        with patch.object(tun_service,'status',side_effect=[4,4,1,1]), patch.object(backend.time,'monotonic') as clock:
+            for clock.return_value in [100,105,110,115]:
+                b._tick()
+        self.assertEqual(tun_service.start.call_count,2)
+        self.assertTrue(b.settings['tun_mode'])
+        b.restart_core.assert_not_called()
+
+    def test_service_stop_without_wake_is_not_retried(self):
+        b = self._mock_relay_ticks()
+        with patch.object(tun_service,'status',return_value=tun_service.STOPPED), patch.object(backend.time,'monotonic',return_value=10):
+            b._tick()
+        self.assertFalse(b.settings['tun_mode'])
+        tun_service.start.assert_not_called()
+
     def test_network_resume_restarts_active_relay(self):
         b = self.b
         b._relay_if = 'LAN'

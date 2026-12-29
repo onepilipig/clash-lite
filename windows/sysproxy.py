@@ -69,10 +69,15 @@ def _owned(snap, legacy_server=None):
                 and _read('ProxyEnable') == [1, winreg.REG_DWORD])
 
 
+def proxy_state():
+    return {name: _read(name) for name in _PROXY_VALUES}
+
+
 def backup_restore(path: Path, legacy_server=None):
     if not path.exists():
         return
     snap = _snapshot(path)
+    owned = _owned(snap, legacy_server)
     server = snap.get('managed', legacy_server)
     if server and _read('ProxyServer') == [server, winreg.REG_SZ]:
         # 先恢复开关，最后恢复地址。中途失败仍可凭地址重试。
@@ -87,6 +92,9 @@ def backup_restore(path: Path, legacy_server=None):
                 _write(n, *snap[n])
         _notify()
     path.unlink()
+    # Only a previously owned proxy can be resumed after a crash.
+    if owned:
+        return {name: snap[name] for name in _PROXY_VALUES}
 
 
 def enable(host: str, port: int, backup_path: Path, *, reapply=False):
@@ -94,7 +102,7 @@ def enable(host: str, port: int, backup_path: Path, *, reapply=False):
     if not snap or not _owned(snap):
         if reapply:
             return False
-        snap = {n: _read(n) for n in _PROXY_VALUES}
+        snap = proxy_state()
     snap['managed'] = f'{host}:{port}'
     tmp = backup_path.with_suffix('.tmp')
     tmp.write_text(json.dumps(snap), encoding='utf-8')
@@ -111,7 +119,7 @@ def enable(host: str, port: int, backup_path: Path, *, reapply=False):
 
 
 def disable(backup_path: Path):
-    backup_restore(backup_path)
+    return backup_restore(backup_path)
 
 
 def set_autostart(on: bool, command: str) -> bool:
